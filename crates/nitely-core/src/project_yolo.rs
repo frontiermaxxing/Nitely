@@ -23,7 +23,7 @@ pub(crate) fn all_enabled(db: &Db, keys: &[&str]) -> Result<bool> {
 
 pub(crate) fn skipped_gate(db: &Db, worktree: &Path, keys: &[&str], actor: &Actor) -> Result<GateResult> {
     let commit = playbook::git(worktree, &["rev-parse", "HEAD"])?.trim().to_string();
-    let note=if keys.iter().all(|k|enabled_for_issue(db,k).unwrap_or(false)) {NOTE}else{"Automatic tests disabled by project review mode"};
+    let note=if keys.iter().all(|k|crate::project_modes::tracking_issue(db,k).unwrap_or(false)) {crate::submit::TRACKING_NOTE} else if keys.iter().all(|k|enabled_for_issue(db,k).unwrap_or(false)) {NOTE}else{"Automatic tests disabled by project review mode"};
     for key in keys { db.log_event(actor, Some(key), Some(&worktree.to_string_lossy()), "gate_skipped", note)?; }
     let mode_authority=keys.first().map(|key|crate::project_modes::authority_for_issue(db,key)).transpose()?.flatten();
     Ok(GateResult { mode_authority, passed: false, plan: None, skipped: Some(note.into()), commit, results: vec![], warnings: vec![], flaked: vec![], lane_run: None })

@@ -69,6 +69,10 @@ pub fn record(db: &mut Db, root: &Path, key: &str, evidence: Option<&str>, actor
         [&issue.key],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    // Never submitted nor landed, in a Tracking project: committed in place (NIT-789).
+    if submitted.is_none() && landed.is_none() && crate::project_modes::tracking_issue(db, &issue.key)? {
+        return in_place(db, root, &issue.key, actor);
+    }
     // Nothing submitted, or landed since it was: not the case Done refuses.
     if submitted.is_none_or(|s| landed.is_some_and(|l| l >= s)) {
         return Ok(None);
@@ -116,6 +120,49 @@ pub fn record(db: &mut Db, root: &Path, key: &str, evidence: Option<&str>, actor
         }
     }
     Ok(Some(told))
+}
+
+/// Whether a commit subject names `key` as itself, not as the start of a longer key (APP-12 in
+/// "Survey (APP-12)", not in "APP-120").
+pub fn names_key(subject: &str, key: &str) -> bool {
+    let (s, k) = (subject.to_uppercase(), key.to_uppercase());
+    s.match_indices(&k).any(|(at, _)| {
+        let before = s[..at].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after = s[at + k.len()..].chars().next().is_none_or(|c| !c.is_ascii_digit());
+        before && after
+    })
+}
+
+/// A Tracking project's issue closed after its agent committed it in place, on the integration
+/// branch, with the key in the subject (NIT-789): records the newest such commit as where it landed.
+/// A commit in place cannot wait for the person's approval, so one that touches a path they approve
+/// refuses Done, saying what to do. None when no commit names the key: Done goes on, as for an
+/// issue that changed no files.
+fn in_place(db: &mut Db, root: &Path, key: &str, actor: &Actor) -> Result<Option<String>> {
+    let mut pb = Playbook::load(root)?;
+    crate::project_modes::apply_issue(db, key, &mut pb)?;
+    let base = playbook::diff_base(root, pb.integration_branch());
+    let log = playbook::git(root, &["log", &base, "-i", "-F", &format!("--grep={key}"), "--format=%H%x09%s", "-n", "200"]).unwrap_or_default();
+    let commits: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once('\t')).filter(|(_, s)| names_key(s, key)).collect();
+    let Some((newest, _)) = commits.first() else { return Ok(None) };
+    let mut files = Vec::new();
+    for (sha, _) in &commits {
+        files.extend(playbook::git(root, &["show", "--name-only", "--format=", sha])?.lines().filter(|l| !l.is_empty()).map(str::to_string));
+    }
+    files.sort();
+    files.dedup();
+    pb.approval.check_blocked(&files)?;
+    let needs = pb.human_reasons(&files)?;
+    if !needs.is_empty() {
+        anyhow::bail!(
+            "{key}'s commits on {base} touch what the person approves ({}), and a commit in place cannot wait for their approval. It is on {base} already: `ask` the person whether to keep it. Next time, a change there goes through `start_task` and `submit`, which waits for their approval",
+            needs.join("; ")
+        );
+    }
+    let n = commits.len();
+    let said = format!("Landed on {base} in place: {n} commit{} naming {key}, the newest at {newest}", if n == 1 { "" } else { "s" });
+    db.log_event(actor, Some(key), None, "landed", &said)?;
+    Ok(Some(said))
 }
 
 #[cfg(test)]

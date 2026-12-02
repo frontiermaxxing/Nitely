@@ -484,7 +484,8 @@ fn stack_and_land(db: &mut Db, root: &Path, pb: &Playbook, run: i64, batch: Vec<
     // Never stack onto, or push, a commit nobody landed (NIT-762).
     // The commit checked is the one stacked onto; main anywhere else after the gate sends the run
     // back.
-    let before = land::refuse_stray(root, &base)?;
+    let keys: Vec<&str> = batch.iter().map(|e| e.issue.as_str()).collect();
+    let before = land::integration_tip(db, root, &base, &keys)?;
     let stack = stack_worktree(root, pb, &before)?;
 
     // Stack, oldest first; a change that cannot go on top goes back to its agent.

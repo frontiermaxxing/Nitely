@@ -58,24 +58,29 @@ decisions go through `ask`.", "\n\nTesting standard:\n", include_str!("testing_s
 /// no review to wait for, since nothing checks what lands there.
 pub const TRACKING_WORKFLOW: &str = "Nitely tracks this work. Use the `nitely` MCP tools; do not track work anywhere else. `get_project` returns the project's brief, what earlier agents learned about it: read it before exploring the repo, and when you learn something about the project as a whole that the next agent needs, add it with `set_project_brief`.
 
-This project is in Tracking mode: Nitely coordinates the work and checks none of it. There is no gate, no review and no pull request, so do not write tests for your changes or wait for a review. A change lands on the integration branch as soon as you hand it in.
+This project is in Tracking mode: Nitely coordinates the work and checks none of it, so do not write tests for your changes. You work where you are, on the integration branch, and commit there yourself.
 
-1. `next_task` claims the most urgent Todo issue. Then `start_task` with its key creates the issue's branch and worktree from the integration branch. Work only in that worktree. An issue whose body says \"Changes no repo files:\" gets no branch or worktree: do the work, then close it with `update_issue` Done and evidence. For a change you make right where you are, `quick_start` with a title (or the key you were given), edit in the worktree it returns, then `quick_land`: any size of change lands that way.
+1. `next_task` claims the most urgent Todo issue (or claim the one you were given with `update_issue` In Progress). Make the change in the checkout you are in: no worktree, no branch.
 2. `report` one line on what you are doing at each step; it shows live on the human's board.
-3. `file_issue` anything you find but will not do now (it refuses likely duplicates); `file_issues` files up to 10 at once.
-4. When only the human can decide, `ask` with the issue's key, and keep working on what does not depend on the answer. A question about the board or the work (who holds a file, whether an issue is done) goes to `triage`, not the human. Never set Approved: only the human approves.
-5. Commit, then `submit` with `solution_title` and `solution_summary` saying what you did. Nitely lands it in the same call: it rebases onto the integration branch, pushes, closes the issue as Done and cleans up the worktree. A rebase conflict comes back to you: resolve it in the worktree, commit and submit again. A change to a path the person approves waits for them in their inbox, and lands once they approve it; you do not call land.
-6. Before you stop, `note` with handoff: true: what is done, what is left, what you were unsure about.
-7. Link every issue you name, in replies, commit messages and notes, with the `url` the tools return, for example [NIT-14](http://127.0.0.1:7423/i/NIT-14). Link an ask the same way.
-8. `updates` says what the person did in the app and what landed since you last looked. Call it when you resume after a pause, before you tell the person that something waits on them. For what got done since a day, `list_issues` with `closed_since` lists the issues closed then.
+3. Commit on the integration branch with the issue's key in the subject, for example `Draft the survey (APP-12)`, and push it if the repo has an origin. Then close the issue with `update_issue` Done, the commit as evidence. Nitely finds your commits by the key and records on the issue that they landed. An issue whose body says \"Changes no repo files:\" has no commit: close it Done with what you did as evidence.
+4. A change to a path the person approves (the session start lists them) cannot be committed in place: it waits for their approval. Use `start_task` with the issue's key, work in the worktree it makes, commit there, then `submit`: the change waits in the person's inbox and lands once they approve it. Do the same when several agents change the same files at once: `submit` rebases your branch onto the integration branch and lands it, and a rebase conflict comes back to you to resolve and submit again.
+5. `file_issue` anything you find but will not do now (it refuses likely duplicates); `file_issues` files up to 10 at once.
+6. When only the human can decide, `ask` with the issue's key, and keep working on what does not depend on the answer. A question about the board or the work (who holds a file, whether an issue is done) goes to `triage`, not the human. Never set Approved: only the human approves.
+7. Before you stop, `note` with handoff: true: what is done, what is left, what you were unsure about.
+8. Link every issue you name, in replies, commit messages and notes, with the `url` the tools return, for example [NIT-14](http://127.0.0.1:7423/i/NIT-14). Link an ask the same way.
+9. `updates` says what the person did in the app and what landed since you last looked. Call it when you resume after a pause, before you tell the person that something waits on them. For what got done since a day, `list_issues` with `closed_since` lists the issues closed then.
 
 Priority when you file: 1 data loss or a leak; 2 something wrong that people rely on, or a blocker; 3 matters but can wait; 4 cleanup and nice-to-haves. State: Todo when an agent can do it now; Backlog for ideas and work waiting on another issue (or Todo with blocked_by naming it); owner human for work only the human can do; decisions go through `ask`.";
 
-/// What the user-level skill says, for every project: the workflow, and where a Tracking project
-/// differs. The session start and the MCP server give a Tracking project its own text.
+/// What the user-level skill says, for every project. It is the same file for every repo, so it
+/// first sends an agent in a Tracking project to that project's own flow, which comes first, before
+/// the usual one (NIT-789). The session start and the MCP server give a Tracking project only its own.
 pub fn skill_text() -> String {
-    format!("{WORKFLOW}\n\nIn a Tracking project (the session start or the MCP instructions say so), follow this instead:\n\n{TRACKING_WORKFLOW}")
+    format!("{TRACKING_CHECK}\n\n## In a Tracking project\n\n{TRACKING_WORKFLOW}\n\n## In any other project\n\n{WORKFLOW}")
 }
+
+/// What the skill says before anything else: which of its two flows applies.
+pub const TRACKING_CHECK: &str = "First, which flow applies: the session start and the MCP instructions say when this project is in Tracking mode. In a Tracking project, follow only \"In a Tracking project\" below: you work in place and commit yourself, with no worktree and no submit unless a change needs the person's approval. In any other project, follow only \"In any other project\".";
 
 /// Shared by connected-agent instructions and both single and batch reviewer prompts.
 pub const TESTING_STANDARD: &str = include_str!("testing_standard.md");
@@ -87,6 +92,16 @@ pub const SETUP_GUIDE: &str = include_str!("setup_guide.md");
 /// The skill's description: when an agent should reach for it.
 pub const SETUP_DESCRIPTION: &str = "Set up a project in Nitely: sweep the repo once and seed its board with issues, a project brief and proposed review rules. Use it when asked to set up or onboard a project, or when get_project shows setup is null.";
 
+/// The paths a Tracking project's person approves, which an agent may not commit in place (NIT-789).
+fn approval_paths(pb: &Playbook) -> String {
+    let rules: Vec<String> = pb.approval.human_paths.iter().map(|r| if r.reason.is_empty() { format!("`{}`", r.pattern) } else { format!("`{}` ({})", r.pattern, r.reason) }).collect();
+    let always = if pb.approval.always_human { " Every change in this repo waits for the person's approval, so use `start_task` and `submit` for each one." } else { "" };
+    if rules.is_empty() {
+        return always.to_string();
+    }
+    format!(" The person approves changes to these paths, so a change to one goes through `start_task` and `submit`, never a commit in place: {}.{always}", rules.join(", "))
+}
+
 /// The instructions for an agent working in `dir`: the workflow plus what Nitely knows about the
 /// repo, or None when `dir` is not in a repo Nitely watches.
 pub fn for_dir(config: &Config, dir: &str) -> Option<String> {
@@ -95,7 +110,7 @@ pub fn for_dir(config: &Config, dir: &str) -> Option<String> {
     let project = repo.project.as_deref().map(|p| format!(" Its issues are in project {p} ({p}-n keys).")).unwrap_or_default();
     // A Tracking project gets its own workflow and no gate line: nothing checks its changes (NIT-739).
     if repo.project.as_deref().is_some_and(crate::project_modes::tracking_project) {
-        return Some(format!("This repo ({}) is connected to Nitely.{project} Tasks branch from and land on {}.\n\n{TRACKING_WORKFLOW}", repo.name, pb.integration_branch()));
+        return Some(format!("This repo ({}) is connected to Nitely.{project} Work and commit on {}.{}\n\n{TRACKING_WORKFLOW}", repo.name, pb.integration_branch(), approval_paths(&pb)));
     }
     let gate = gate_line(&pb);
     // Read-only, and skipped when the database cannot be read: this runs at every session start.
@@ -159,7 +174,12 @@ mod tests {
     #[test]
     fn the_tracking_workflow_leaves_out_tests_and_review_rounds() {
         assert!(!TRACKING_WORKFLOW.contains(TESTING_STANDARD.trim()) && !TRACKING_WORKFLOW.contains("request_acceptance") && !TRACKING_WORKFLOW.contains("reviewer_note"));
-        assert!(skill_text().starts_with(WORKFLOW) && skill_text().ends_with(TRACKING_WORKFLOW));
+        // A Tracking project's agent works in place and is never told about a gate or a review it
+        // does not have (NIT-789); the shared skill sends it there before anything else.
+        let words = TRACKING_WORKFLOW.to_lowercase();
+        assert!(!words.contains(" gate") && !words.contains("review"), "{TRACKING_WORKFLOW}");
+        let skill = skill_text();
+        assert!(skill.starts_with(TRACKING_CHECK) && skill.find(TRACKING_WORKFLOW) < skill.find(WORKFLOW), "Tracking comes first");
     }
 
     #[test]

@@ -449,7 +449,8 @@ pub fn enqueue(db: &Db, opts: &SubmitOptions, actor: &Actor) -> Result<Job> {
     )?;
     let id = db.conn.last_insert_rowid();
     let short = &head[..head.len().min(7)];
-    db.log_event(actor, Some(&issue.key), Some(&wt), "submit_queued", &format!("Submitted {short} for the gate and review (job {id})"))?;
+    let what = if crate::project_modes::tracking_issue(db, &issue.key)? { "to land" } else { "for the gate and review" };
+    db.log_event(actor, Some(&issue.key), Some(&wt), "submit_queued", &format!("Submitted {short} {what} (job {id})"))?;
     db.submit_job(id)?.context("the job's record went missing")
 }
 

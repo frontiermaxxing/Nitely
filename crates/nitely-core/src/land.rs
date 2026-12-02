@@ -866,6 +866,16 @@ pub(crate) fn refuse_stray(root: &Path, base: &str) -> Result<String> {
     );
 }
 
+/// The integration branch `base`'s tip to build a land of `keys` on: in a Tracking project, as it
+/// is, since agents there commit to it directly (NIT-789); elsewhere `refuse_stray`'s.
+pub(crate) fn integration_tip(db: &Db, root: &Path, base: &str, keys: &[&str]) -> Result<String> {
+    let mut tracking = !keys.is_empty();
+    for key in keys {
+        tracking &= crate::project_modes::tracking_issue(db, key)?;
+    }
+    if tracking { rev(root, base) } else { refuse_stray(root, base) }
+}
+
 /// How long a fast-forward of the main checkout may take, for telling its lock from a later one.
 const FF_TAKES: std::time::Duration = std::time::Duration::from_secs(120);
 /// File times are coarse on some file systems: a lock may read as a little older than the mark.
@@ -1160,7 +1170,8 @@ fn run(db: &mut Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, a
         }
         // Never rebase onto, or push, a commit nobody landed (NIT-762): what lands is built on
         // the commit checked, and the land stops if main is anywhere else at the end.
-        checked = Some(refuse_stray(root, &base)?);
+        // In a Tracking project agents commit to it directly, and those are no strays (NIT-789).
+        checked = Some(integration_tip(db, root, &base, &[key])?);
     }
     // A goal's checkpoint holds the shared goal branch, merges of main included: main is merged
     // into it, never rebased under it.
