@@ -150,7 +150,7 @@ pub fn refuse_outside_repo(issue: &IssueRecord, has_commits: bool) -> Result<()>
 }
 
 /// What a Tracking project's submit says on its issue (NIT-739).
-pub const TRACKING_NOTE: &str = "Tracking project: no gate and no review ran";
+pub const TRACKING_NOTE: &str = "A Tracking project: nothing is checked before it lands";
 
 pub fn submit(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, actor: &Actor) -> Result<Submitted> {
     submit_as(db, config, opts, false, actor)
@@ -561,7 +561,8 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         Some(Some(counts)) => format!("{outcome} (previous round: {counts})"),
         _ => outcome,
     };
-    let outcome = if pb.land.by.by_nitely() && verdict != "changes" { format!("{outcome}; it {}", pb.land.by.describe()) } else { outcome };
+    // A Tracking change lands in this call: its land says what happened (NIT-789).
+    let outcome = if pb.land.by.by_nitely() && verdict != "changes" && !tracking { format!("{outcome}; it {}", pb.land.by.describe()) } else { outcome };
     let outcome = match &stalled {
         Some(why) => format!("{outcome}. The review rounds are not converging: {why}"),
         None => outcome,

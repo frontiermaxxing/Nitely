@@ -2,7 +2,7 @@
 
 A project is either **Development** or **Tracking**. Development, the default, tests and reviews
 each change before it lands, as one of the presets below sets. Tracking checks nothing: Nitely
-coordinates the agents and lands each change as soon as it is handed in. It suits a project that is
+coordinates the agents, who commit their changes in place, on the integration branch. It suits a project that is
 not code, such as research or writing. [tracking.md](tracking.md) explains it and when to use each.
 
 Open a project's **Settings → Review mode**. Choose Development or Tracking; under Development, pick a preset, inspect the settings it selects, and
