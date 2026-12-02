@@ -167,6 +167,7 @@ fn a_tracking_agent_commits_in_place_and_the_issue_records_where_it_landed() {
     assert!(said.contains(&committed), "{said}");
     db.move_issue(&a.key, "Done", Some(&committed), None, &agent).unwrap();
     assert!(db.timeline(&a.key).unwrap().iter().any(|e| e.kind == "landed" && e.summary.as_deref().is_some_and(|s| s.ends_with(&committed))));
+    assert_eq!(g(&remote, &["rev-parse", "main"]), committed, "closing it published it, checked");
 
     // Another agent hands in through a worktree: the land builds on main as it is, RES-1 included.
     let b = issue(&mut db, "Literature notes");
@@ -175,12 +176,13 @@ fn a_tracking_agent_commits_in_place_and_the_issue_records_where_it_landed() {
     let out = submit(&mut db, &config, &started.worktree, &agent);
     assert_eq!(db.issue(&b.key).unwrap().unwrap().state, "Done", "not refused for the commit made in place: {}", out.next);
     assert!(!out.next.to_lowercase().contains("review") && !out.next.to_lowercase().contains(" gate"), "{}", out.next);
-    assert_eq!(g(&remote, &["show", "main:notes/survey.md"]), "# Survey", "published with the land");
+    assert_eq!(g(&remote, &["show", "main:notes/literature.md"]), "# Literature", "landed and published");
     assert_eq!((lane_runs(&db), review_events(&db)), (0, vec![]));
 
     // A commit in place to a path the person approves cannot wait for them: Done is refused.
     let c = issue(&mut db, "Budget estimate");
-    commit(&repo, &[("budget/estimate.md", "# Estimate\n")], &format!("Estimate ({})", c.key));
+    // A name git quotes when it lists paths, so the rules must see the path itself.
+    commit(&repo, &[("budget/caf\u{e9}.md", "# Estimate\n")], &format!("Estimate ({})", c.key));
     let refused = crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("on main"), &agent).unwrap_err().to_string();
     assert!(refused.contains("the person approves") && refused.contains("ask") && refused.contains("submit"), "{refused}");
     assert_ne!(db.issue(&c.key).unwrap().unwrap().state, "Done");
@@ -192,6 +194,10 @@ fn a_tracking_agent_commits_in_place_and_the_issue_records_where_it_landed() {
     let held = submit(&mut db, &config, &started.worktree, &agent);
     assert_ne!(db.issue(&d.key).unwrap().unwrap().state, "Done", "{}", held.next);
     assert!(g(&remote, &["log", "--format=%s", "main"]).lines().all(|s| !s.contains(&c.key)), "the budget commit is not published");
+    // Reverting it and then reverting that revert puts it back: still refused.
+    g(&repo, &["revert", "--no-edit", "HEAD"]);
+    g(&repo, &["revert", "--no-edit", "HEAD"]);
+    assert!(crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("on main"), &agent).is_err(), "the estimate is back");
     // The person says revert it: the revert, with the key, lets the issue close and the land go on.
     g(&repo, &["revert", "--no-edit", "HEAD"]);
     crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("reverted"), &agent).unwrap();

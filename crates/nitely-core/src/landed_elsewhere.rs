@@ -134,81 +134,124 @@ pub fn names_key(subject: &str, key: &str) -> bool {
     })
 }
 
-/// Of `commits` (newest first, as `<sha>\t<subject>\t<body>` records), the ones still in effect:
-/// a commit a later one reverts (`This reverts commit <sha>`) and that revert cancel each other.
-pub(crate) fn not_reverted(commits: Vec<(String, String)>) -> Vec<String> {
-    let reverted: Vec<String> = commits.iter().filter_map(|(_, body)| body.split("This reverts commit ").nth(1).map(|r| r.chars().take_while(|c| c.is_ascii_hexdigit()).collect::<String>())).filter(|r| r.len() >= 7).collect();
-    commits
-        .into_iter()
-        .filter(|(sha, body)| !reverted.iter().any(|r| sha.starts_with(r.as_str())) && !body.contains("This reverts commit "))
-        .map(|(sha, _)| sha)
-        .collect()
-}
-
-/// The files `shas` change, both sides of a rename (as the approval check of a submit reads them).
-pub(crate) fn files_of(root: &Path, shas: &[String]) -> Result<Vec<String>> {
-    let mut files = Vec::new();
-    for sha in shas {
-        files.extend(playbook::git(root, &["show", "--name-only", "--no-renames", "--format=", sha])?.lines().filter(|l| !l.is_empty()).map(str::to_string));
-    }
+/// The files that differ between `from` and `to`: their net change, so a change reverted since
+/// is not there and one restored is. Read as the repository's paths (NUL-separated, never quoted),
+/// both sides of a rename.
+pub(crate) fn net_files(root: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    let out = playbook::git(root, &["diff", "--name-only", "--no-renames", "-z", from, to])?;
+    let mut files: Vec<String> = out.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
     files.sort();
     files.dedup();
     Ok(files)
 }
 
-/// What a person must still approve, or what is blocked, among `files` on `pb`'s rules: the reason
-/// a commit in place cannot stand without them.
-pub(crate) fn needs_the_person(pb: &Playbook, files: &[String]) -> Result<Vec<String>> {
+/// What a person must still approve, or what is blocked, among `files`, on the rules of the
+/// playbook `pb` and, when given, of the published one: a change that edits the rules themselves is
+/// judged by the rules it would replace as well.
+pub(crate) fn needs_the_person(pbs: &[&Playbook], files: &[String]) -> Result<Vec<String>> {
     if files.is_empty() {
         return Ok(vec![]);
     }
-    let mut needs = pb.human_reasons(files)?;
-    if let Err(e) = pb.approval.check_blocked(files) {
-        needs.push(format!("{e:#}"));
+    let mut needs = Vec::new();
+    for pb in pbs {
+        needs.extend(pb.human_reasons(files)?);
+        if let Err(e) = pb.approval.check_blocked(files) {
+            needs.push(format!("{e:#}"));
+        }
     }
+    needs.sort();
+    needs.dedup();
     Ok(needs)
 }
 
+/// The playbook as published, at `trusted`, under `key`'s project mode, when it parses there.
+fn published_playbook(db: &Db, root: &Path, trusted: &str, key: &str) -> Result<Option<Playbook>> {
+    let Ok(text) = playbook::git(root, &["show", &format!("{trusted}:{}", playbook::PLAYBOOK_PATH)]) else { return Ok(None) };
+    let Ok(mut pb) = Playbook::parse(&text) else { return Ok(None) };
+    crate::project_modes::apply_issue(db, key, &mut pb)?;
+    Ok(Some(pb))
+}
+
+/// What the commits on the integration branch `base` up to `tip` that are not yet published would
+/// need the person for: their net change, against the rules as published and as they stand
+/// (NIT-789). Nothing for a repo with no origin, where nothing is published. Refused when what is
+/// published cannot be told.
+pub(crate) fn unpublished_needs(db: &Db, root: &Path, base: &str, tip: &str, key: &str) -> Result<Vec<String>> {
+    if !playbook::has_origin(root) {
+        return Ok(vec![]);
+    }
+    let trusted = crate::land::trusted_refs(root, base)?;
+    let mut args = vec!["rev-list", "--reverse", "--topo-order", tip, "--not"];
+    args.extend(trusted.iter().map(String::as_str));
+    let Some(oldest) = playbook::git(root, &args)?.lines().next().map(str::to_string) else { return Ok(vec![]) };
+    let from = playbook::git(root, &["rev-parse", &format!("{oldest}^")])?.trim().to_string();
+    let mut current = Playbook::load(root)?;
+    crate::project_modes::apply_issue(db, key, &mut current)?;
+    let published = published_playbook(db, root, &trusted[0], key)?;
+    let pbs: Vec<&Playbook> = std::iter::once(&current).chain(published.as_ref()).collect();
+    needs_the_person(&pbs, &net_files(root, &from, tip)?)
+}
+
 /// A Tracking project's issue closed after its agent committed it in place, on the integration
-/// branch, with the key in the subject (NIT-789): records the newest such commit since the issue's
-/// last recorded landing as where it landed. A commit in place cannot wait for the person's
-/// approval, so one still in effect that touches a path they approve, or a blocked one, refuses
-/// Done, saying what to do; one a later commit reverted does not. None when no new commit names
-/// the key: Done goes on, as for an issue that changed no files.
+/// branch, with the key in the subject (NIT-789). Nitely publishes the integration branch for it:
+/// first it checks what that would publish (every commit not yet published, by its net change) and
+/// what the issue's own commits since its last landing still change; a path the person approves or
+/// a blocked one refuses Done, saying what to do. Then it pushes the branch and records the newest
+/// commit naming the key as where it landed. None when no new commit names the key: Done goes on,
+/// as for an issue that changed no files.
 fn in_place(db: &mut Db, root: &Path, key: &str, actor: &Actor) -> Result<Option<String>> {
     let mut pb = Playbook::load(root)?;
     crate::project_modes::apply_issue(db, key, &mut pb)?;
-    let base = playbook::diff_base(root, pb.integration_branch());
+    let branch = pb.integration_branch().to_string();
+    let base = playbook::diff_base(root, &branch);
     // Since the last recorded landing, when it names a commit on the branch.
     let last: Option<String> = db.conn.query_row("SELECT summary FROM event WHERE issue_key = ?1 COLLATE NOCASE AND type = 'landed' ORDER BY id DESC LIMIT 1", [key], |r| r.get(0)).optional()?;
     let since = last.and_then(|s| s.rsplit(' ').next().map(str::to_string)).filter(|c| playbook::git(root, &["merge-base", "--is-ancestor", c, &base]).is_ok());
-    let mut args = vec!["log".to_string(), base.clone(), "-i".into(), "-F".into(), format!("--grep={key}"), "--format=%H%x09%s%x09%b%x1e".into(), "-n".into(), "200".into()];
+    let mut args = vec!["log".to_string(), base.clone(), "-i".into(), "-F".into(), format!("--grep={key}"), "--format=%H%x09%s".into(), "-n".into(), "200".into()];
     if let Some(c) = &since {
         args.extend(["--not".to_string(), c.clone()]);
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let log = playbook::git(root, &args).unwrap_or_default();
-    let keyed: Vec<(String, String)> = log
-        .split('\u{1e}')
-        .filter_map(|r| {
-            let mut parts = r.trim_start_matches('\n').splitn(3, '\t');
-            let (sha, subject, body) = (parts.next()?, parts.next()?, parts.next().unwrap_or(""));
-            (!sha.is_empty() && names_key(subject, key)).then(|| (sha.to_string(), format!("{subject}\n{body}")))
-        })
-        .collect();
-    let Some(newest) = keyed.first().map(|(sha, _)| sha.clone()) else { return Ok(None) };
-    let n = keyed.len();
-    let in_effect = not_reverted(keyed);
-    let needs = needs_the_person(&pb, &files_of(root, &in_effect)?)?;
+    let keyed: Vec<String> = log.lines().filter_map(|l| l.split_once('\t')).filter(|(_, s)| names_key(s, key)).map(|(sha, _)| sha.to_string()).collect();
+    let Some(newest) = keyed.first().cloned() else { return Ok(None) };
+    let tip = playbook::git(root, &["rev-parse", &base])?.trim().to_string();
+    // The issue's own commits: what they changed that still differs at the tip (a change reverted
+    // since is gone, one restored by reverting the revert is not).
+    let oldest = keyed.last().expect("one at least");
+    let from = playbook::git(root, &["rev-parse", &format!("{oldest}^")])?.trim().to_string();
+    let mut touched = Vec::new();
+    for sha in &keyed {
+        touched.extend(playbook::git(root, &["show", "--name-only", "--no-renames", "-z", "--format=", sha])?.split('\0').filter(|f| !f.is_empty()).map(str::to_string));
+    }
+    let in_effect: Vec<String> = net_files(root, &from, &tip)?.into_iter().filter(|f| touched.contains(f)).collect();
+    let mut needs = needs_the_person(&[&pb], &in_effect)?;
+    // And everything closing it would publish.
+    needs.extend(unpublished_needs(db, root, &branch, &tip, key)?);
+    needs.sort();
+    needs.dedup();
     if !needs.is_empty() {
         anyhow::bail!(
-            "{key}'s commits on {base} touch what the person approves ({}), and a commit in place cannot wait for their approval. It is on {base} already: `ask` the person whether to keep it, or revert it (`git revert`, keeping the key in the subject). Next time, a change there goes through `start_task` and `submit`, which waits for their approval",
+            "{key}'s change, or another commit on {branch} not yet published, touches what the person approves ({}), and a commit in place cannot wait for their approval. It is on {branch} already: `ask` the person whether to keep it, or revert it (`git revert`, with the key in the subject). Next time, a change there goes through `start_task` and `submit`, which waits for their approval",
             needs.join("; ")
         );
     }
-    let said = format!("Landed in place, {n} commit{} naming {key}, on {base} at {newest}", if n == 1 { "" } else { "s" });
+    // Published by Nitely, now that it is checked: agents in place do not push themselves.
+    let pushed = if playbook::has_origin(root) {
+        match playbook::git_remote(root, &["push", "--quiet", "origin", &format!("{tip}:refs/heads/{branch}")]) {
+            Ok(_) => String::new(),
+            Err(e) => format!(" It could not be pushed ({}): push {branch} yourself.", e.to_string().lines().next().unwrap_or_default()),
+        }
+    } else {
+        String::new()
+    };
+    let n = keyed.len();
+    let said = format!("Landed in place, {n} commit{} naming {key}, on {branch} at {newest}", if n == 1 { "" } else { "s" });
     db.log_event(actor, Some(key), None, "landed", &said)?;
-    Ok(Some(said))
+    if !pushed.is_empty() {
+        db.log_event(actor, Some(key), None, "note", pushed.trim())?;
+    }
+    Ok(Some(if pushed.is_empty() { said } else { format!("{said}.{pushed}") }))
 }
 
 #[cfg(test)]

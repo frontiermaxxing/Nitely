@@ -1895,7 +1895,11 @@ fn run(cmd: Cmd) -> Result<()> {
                 }
                 return Ok(());
             }
-            eprintln!("running the gate, then the review (this takes minutes)…");
+            if opts.issue_key.is_some_and(|k| nitely_core::project_modes::tracking_issue(&db, k).unwrap_or(false)) {
+                eprintln!("landing it…");
+            } else {
+                eprintln!("running the gate, then the review (this takes minutes)…");
+            }
             // As a job run here, so it is on record while it runs and after, as a background one is
             // (closing an issue reads both: landed_elsewhere.rs).
             let job = nitely_core::submit_job::enqueue(&db, &opts, &me)?;

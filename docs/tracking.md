@@ -14,10 +14,12 @@ in its **Settings → Review mode** at any time.
 
 In a Tracking project, agents work in place. An agent claims an issue (`next_task`), changes the
 checkout it is in, commits on the integration branch with the issue's key in the subject (for
-example `Draft the survey (APP-12)`), pushes when the repo has an origin, and closes the issue Done
-with the commit as evidence. No worktree, no `submit`, no `land`. When the issue moves to Done,
-Nitely finds the commits whose subject names its key and records on the issue that they landed,
-with the newest commit, so the timeline and the goals show the work as shipped.
+example `Draft the survey (APP-12)`), and closes the issue Done with the commit as evidence. No
+worktree, no `submit`, no `land`, and no push of its own. When the issue moves to Done, Nitely
+finds the commits whose subject names its key (those since the issue last landed, so a reopened
+issue is checked again), checks what it is about to publish, pushes the integration branch, and
+records on the issue that they landed, with the newest commit, so the timeline and the goals show
+the work as shipped.
 
 The worktree and `submit` path stays for two cases:
 
@@ -28,9 +30,12 @@ The worktree and `submit` path stays for two cases:
   that touches a path your playbook's `[[approval.human_paths]]` sends to you goes through
   `start_task` and `submit`: it waits for you in the Inbox and lands once you approve it. The
   session start lists those paths for the agent before it commits. If an agent commits such a change
-  in place anyway, closing its issue is refused: the commit is already on the integration branch, so
-  the agent is told to `ask` you whether to keep it. `[[approval.blocked_paths]]` refuse it the same
-  way.
+  in place anyway, Nitely publishes nothing until you decide: closing that issue is refused, and so
+  is closing any other issue or landing any change while it sits unpublished on the integration
+  branch. The agent is told to `ask` you whether to keep it or revert it. What counts is the net
+  change (a reverted change is gone, a revert of that revert is back), judged by the rules as
+  published as well as by any rule change the commits themselves make.
+  `[[approval.blocked_paths]]` refuse it the same way.
 
 Commits made directly on the integration branch are the normal way of working here, so a later
 `submit` or `land` in a Tracking project builds on the integration branch as it is. It does not
