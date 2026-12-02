@@ -184,6 +184,30 @@ fn a_tracking_agent_commits_in_place_and_the_issue_records_where_it_landed() {
     let refused = crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("on main"), &agent).unwrap_err().to_string();
     assert!(refused.contains("the person approves") && refused.contains("ask") && refused.contains("submit"), "{refused}");
     assert_ne!(db.issue(&c.key).unwrap().unwrap().state, "Done");
+    // Nor does an unrelated land publish it while it waits for the person.
+    let d = issue(&mut db, "Methods section");
+    let started = playbook::start_task_light(&db, &repo, &d, "codex", &agent).unwrap();
+    commit(std::path::Path::new(&started.worktree), &[("notes/methods.md", "# Methods
+")], &format!("Methods ({})", d.key));
+    let held = submit(&mut db, &config, &started.worktree, &agent);
+    assert_ne!(db.issue(&d.key).unwrap().unwrap().state, "Done", "{}", held.next);
+    assert!(g(&remote, &["log", "--format=%s", "main"]).lines().all(|s| !s.contains(&c.key)), "the budget commit is not published");
+    // The person says revert it: the revert, with the key, lets the issue close and the land go on.
+    g(&repo, &["revert", "--no-edit", "HEAD"]);
+    crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("reverted"), &agent).unwrap();
+    db.move_issue(&c.key, "Done", Some("reverted on the person's answer"), None, &agent).unwrap();
+    let landed = crate::land::land(&mut db, &config, &crate::land::LandOptions { dir: &repo.to_string_lossy(), issue_key: &d.key, push: true, keep: false, break_lock: false }, &agent).unwrap();
+    assert!(landed.landed, "{landed:?}");
+
+    // Reopened and changed again in place: the new commit is what it landed at.
+    db.move_issue(&a.key, "In Progress", None, None, &Actor::Human).unwrap();
+    commit(&repo, &[("notes/survey.md", "# Survey
+
+One more source.
+")], &format!("Survey: one more source ({})", a.key));
+    let again = g(&repo, &["rev-parse", "HEAD"]);
+    let said = crate::landed_elsewhere::record(&mut db, &repo, &a.key, Some(&again), &agent).unwrap().expect("recorded again");
+    assert!(said.ends_with(&again) && said.contains(" on main at "), "{said}");
 
     // A key is matched as itself, not as the start of a longer one.
     assert!(crate::landed_elsewhere::names_key("Survey (res-1)", "RES-1") && !crate::landed_elsewhere::names_key("Survey (RES-12)", "RES-1"));

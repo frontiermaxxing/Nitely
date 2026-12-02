@@ -69,8 +69,9 @@ pub fn record(db: &mut Db, root: &Path, key: &str, evidence: Option<&str>, actor
         [&issue.key],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    // Never submitted nor landed, in a Tracking project: committed in place (NIT-789).
-    if submitted.is_none() && landed.is_none() && crate::project_modes::tracking_issue(db, &issue.key)? {
+    // In a Tracking project, with no handed-in change left to land: what was committed in place
+    // since the last recorded landing (NIT-789), also after the issue was reopened.
+    if submitted.is_none_or(|s| landed.is_some_and(|l| l >= s)) && crate::project_modes::tracking_issue(db, &issue.key)? {
         return in_place(db, root, &issue.key, actor);
     }
     // Nothing submitted, or landed since it was: not the case Done refuses.
@@ -133,34 +134,79 @@ pub fn names_key(subject: &str, key: &str) -> bool {
     })
 }
 
+/// Of `commits` (newest first, as `<sha>\t<subject>\t<body>` records), the ones still in effect:
+/// a commit a later one reverts (`This reverts commit <sha>`) and that revert cancel each other.
+pub(crate) fn not_reverted(commits: Vec<(String, String)>) -> Vec<String> {
+    let reverted: Vec<String> = commits.iter().filter_map(|(_, body)| body.split("This reverts commit ").nth(1).map(|r| r.chars().take_while(|c| c.is_ascii_hexdigit()).collect::<String>())).filter(|r| r.len() >= 7).collect();
+    commits
+        .into_iter()
+        .filter(|(sha, body)| !reverted.iter().any(|r| sha.starts_with(r.as_str())) && !body.contains("This reverts commit "))
+        .map(|(sha, _)| sha)
+        .collect()
+}
+
+/// The files `shas` change, both sides of a rename (as the approval check of a submit reads them).
+pub(crate) fn files_of(root: &Path, shas: &[String]) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    for sha in shas {
+        files.extend(playbook::git(root, &["show", "--name-only", "--no-renames", "--format=", sha])?.lines().filter(|l| !l.is_empty()).map(str::to_string));
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// What a person must still approve, or what is blocked, among `files` on `pb`'s rules: the reason
+/// a commit in place cannot stand without them.
+pub(crate) fn needs_the_person(pb: &Playbook, files: &[String]) -> Result<Vec<String>> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut needs = pb.human_reasons(files)?;
+    if let Err(e) = pb.approval.check_blocked(files) {
+        needs.push(format!("{e:#}"));
+    }
+    Ok(needs)
+}
+
 /// A Tracking project's issue closed after its agent committed it in place, on the integration
-/// branch, with the key in the subject (NIT-789): records the newest such commit as where it landed.
-/// A commit in place cannot wait for the person's approval, so one that touches a path they approve
-/// refuses Done, saying what to do. None when no commit names the key: Done goes on, as for an
-/// issue that changed no files.
+/// branch, with the key in the subject (NIT-789): records the newest such commit since the issue's
+/// last recorded landing as where it landed. A commit in place cannot wait for the person's
+/// approval, so one still in effect that touches a path they approve, or a blocked one, refuses
+/// Done, saying what to do; one a later commit reverted does not. None when no new commit names
+/// the key: Done goes on, as for an issue that changed no files.
 fn in_place(db: &mut Db, root: &Path, key: &str, actor: &Actor) -> Result<Option<String>> {
     let mut pb = Playbook::load(root)?;
     crate::project_modes::apply_issue(db, key, &mut pb)?;
     let base = playbook::diff_base(root, pb.integration_branch());
-    let log = playbook::git(root, &["log", &base, "-i", "-F", &format!("--grep={key}"), "--format=%H%x09%s", "-n", "200"]).unwrap_or_default();
-    let commits: Vec<(&str, &str)> = log.lines().filter_map(|l| l.split_once('\t')).filter(|(_, s)| names_key(s, key)).collect();
-    let Some((newest, _)) = commits.first() else { return Ok(None) };
-    let mut files = Vec::new();
-    for (sha, _) in &commits {
-        files.extend(playbook::git(root, &["show", "--name-only", "--format=", sha])?.lines().filter(|l| !l.is_empty()).map(str::to_string));
+    // Since the last recorded landing, when it names a commit on the branch.
+    let last: Option<String> = db.conn.query_row("SELECT summary FROM event WHERE issue_key = ?1 COLLATE NOCASE AND type = 'landed' ORDER BY id DESC LIMIT 1", [key], |r| r.get(0)).optional()?;
+    let since = last.and_then(|s| s.rsplit(' ').next().map(str::to_string)).filter(|c| playbook::git(root, &["merge-base", "--is-ancestor", c, &base]).is_ok());
+    let mut args = vec!["log".to_string(), base.clone(), "-i".into(), "-F".into(), format!("--grep={key}"), "--format=%H%x09%s%x09%b%x1e".into(), "-n".into(), "200".into()];
+    if let Some(c) = &since {
+        args.extend(["--not".to_string(), c.clone()]);
     }
-    files.sort();
-    files.dedup();
-    pb.approval.check_blocked(&files)?;
-    let needs = pb.human_reasons(&files)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let log = playbook::git(root, &args).unwrap_or_default();
+    let keyed: Vec<(String, String)> = log
+        .split('\u{1e}')
+        .filter_map(|r| {
+            let mut parts = r.trim_start_matches('\n').splitn(3, '\t');
+            let (sha, subject, body) = (parts.next()?, parts.next()?, parts.next().unwrap_or(""));
+            (!sha.is_empty() && names_key(subject, key)).then(|| (sha.to_string(), format!("{subject}\n{body}")))
+        })
+        .collect();
+    let Some(newest) = keyed.first().map(|(sha, _)| sha.clone()) else { return Ok(None) };
+    let n = keyed.len();
+    let in_effect = not_reverted(keyed);
+    let needs = needs_the_person(&pb, &files_of(root, &in_effect)?)?;
     if !needs.is_empty() {
         anyhow::bail!(
-            "{key}'s commits on {base} touch what the person approves ({}), and a commit in place cannot wait for their approval. It is on {base} already: `ask` the person whether to keep it. Next time, a change there goes through `start_task` and `submit`, which waits for their approval",
+            "{key}'s commits on {base} touch what the person approves ({}), and a commit in place cannot wait for their approval. It is on {base} already: `ask` the person whether to keep it, or revert it (`git revert`, keeping the key in the subject). Next time, a change there goes through `start_task` and `submit`, which waits for their approval",
             needs.join("; ")
         );
     }
-    let n = commits.len();
-    let said = format!("Landed on {base} in place: {n} commit{} naming {key}, the newest at {newest}", if n == 1 { "" } else { "s" });
+    let said = format!("Landed in place, {n} commit{} naming {key}, on {base} at {newest}", if n == 1 { "" } else { "s" });
     db.log_event(actor, Some(key), None, "landed", &said)?;
     Ok(Some(said))
 }

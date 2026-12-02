@@ -873,7 +873,32 @@ pub(crate) fn integration_tip(db: &Db, root: &Path, base: &str, keys: &[&str]) -
     for key in keys {
         tracking &= crate::project_modes::tracking_issue(db, key)?;
     }
-    if tracking { rev(root, base) } else { refuse_stray(root, base) }
+    if !tracking {
+        return refuse_stray(root, base);
+    }
+    // Commits made in place are this project's way of working, but a land publishes them, so one
+    // that touches what the person approves (or a blocked path) is not published by an unrelated
+    // land: it waits until the person has decided on it (NIT-789 review).
+    let tip = rev(root, base)?;
+    let unpublished = stray_commits(root, base, &tip).unwrap_or_default();
+    if !unpublished.is_empty() {
+        let mut pb = Playbook::load(root)?;
+        crate::project_modes::apply_issue(db, keys[0], &mut pb)?;
+        let shas: Vec<String> = unpublished.iter().filter_map(|l| l.split_whitespace().next()).map(str::to_string).collect();
+        let mut records = Vec::new();
+        for sha in &shas {
+            records.push((git(root, &["rev-parse", sha])?.trim().to_string(), git(root, &["log", "-1", "--format=%B", sha])?));
+        }
+        let in_effect = crate::landed_elsewhere::not_reverted(records);
+        let needs = crate::landed_elsewhere::needs_the_person(&pb, &crate::landed_elsewhere::files_of(root, &in_effect)?)?;
+        if !needs.is_empty() {
+            bail!(
+                "{base} has a commit made in place, not yet pushed, that needs the person ({}): a land would publish it without their approval. Nitely lands nothing until they decide: keep it (push {base}) or revert it",
+                needs.join("; ")
+            );
+        }
+    }
+    Ok(tip)
 }
 
 /// How long a fast-forward of the main checkout may take, for telling its lock from a later one.
@@ -1224,8 +1249,9 @@ fn run(db: &mut Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, a
                 }
                 bail!(
                     "the rebase of {branch} onto {base} stopped on conflicts in {}; it is left in progress in {wt}. \
-                     Resolve each file, git add it, git rebase --continue, then land again (a resolution that only combines the two sides keeps the review; anything more is reviewed at the land)",
-                    report.conflicts.join(", ")
+                     Resolve each file, git add it, git rebase --continue, then land again{}",
+                    report.conflicts.join(", "),
+                    if crate::project_modes::tracking_issue(db, key)? { "" } else { " (a resolution that only combines the two sides keeps the review; anything more is reviewed at the land)" }
                 );
             }
         }

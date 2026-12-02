@@ -1890,7 +1890,8 @@ fn run(cmd: Cmd) -> Result<()> {
                 if job.finished() {
                     eprintln!("{}", job.outcome());
                 } else {
-                    eprintln!("handed in as job {}: the gate and review run in the background. `nitely submit-status {}` shows the result (--wait to wait for it).", job.id, job.id);
+                    let runs = if nitely_core::project_modes::tracking_issue(&db, &job.issue)? { "it lands in the background" } else { "the gate and review run in the background" };
+                    eprintln!("handed in as job {}: {runs}. `nitely submit-status {}` shows the result (--wait to wait for it).", job.id, job.id);
                 }
                 return Ok(());
             }

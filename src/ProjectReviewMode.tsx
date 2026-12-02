@@ -116,8 +116,8 @@ export function ProjectReviewModeSettings({ control, version }: { control: Revie
         <RadioCards<ReviewMode> aria-label="Review mode" options={DEVELOPMENT_MODES.map((mode) => ({ value: mode, label: MODE_LABEL[mode], why: MODE_DESCRIPTION[mode] }))} value={draft.mode} disabled={off} onChange={pick} />
       </SettingsRow>}
       {saved && draft && tracking && <div className="review-mode-tracking">
-        <p>Agents keep the whole coordination flow: the board, claims, notes, questions, triage, the crew and goals. They work in place: each commits its change on main with the issue's key in the subject and closes the issue, and Nitely records the commit on it.</p>
-        <p className="muted small">Nothing runs on it: no tests, no review, no pull request, no audits and no full suite on main. A change to a path your rules send to you goes through a worktree and waits for you in the Inbox; blocked paths stay refused. Agents changing the same files at once can use a worktree too, and a rebase conflict goes back to the agent.</p>
+        <p>Agents keep the whole coordination flow: the board, claims, notes, questions, triage, the crew and goals. They work in place: each commits its change on the integration branch with the issue's key in the subject and closes the issue, and Nitely records the commit on it.</p>
+        <p className="muted small">Nothing runs on it: no tests, no review, no pull request, no audits and no full suite afterwards. A change to a path your rules send to you goes through a worktree and waits for you in the Inbox; blocked paths stay refused. Agents changing the same files at once can use a worktree too, and a rebase conflict goes back to the agent.</p>
       </div>}
       {saved && saved.migration_changes.length > 0 && <div className="review-mode-migrated" role="status">
         <p><strong>{saved.migrated_from === saved.mode ? `${MODE_LABEL[saved.mode]} changed` : `${RETIRED_LABEL[saved.migrated_from ?? ""] ?? "The old mode"} became ${MODE_LABEL[saved.mode]}`}.</strong> Nitely's modes are now Fast, Careful and Release. What changed for this project:</p>
