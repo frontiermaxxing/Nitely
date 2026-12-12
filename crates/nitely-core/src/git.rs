@@ -236,10 +236,7 @@ pub fn list_branches(repo_root: &str, integration_branch: &str) -> Result<Vec<Br
     if let Some(branches) = crate::git_read::branches(std::path::Path::new(repo_root), integration_branch) {
         return Ok(branches);
     }
-    let counted = format!(
-        "--format=%(refname:short)%00%(committerdate:unix)%00%(ahead-behind:{integration_branch})%00%(subject)"
-    );
-    let text = match git(repo_root, &["for-each-ref", "--sort=-committerdate", &counted, "refs/heads"]) {
+    let text = match counted_branches(repo_root, integration_branch) {
         Ok(text) => text,
         // An older git, or no integration branch to count against: list them without counts.
         Err(_) => git(
@@ -253,6 +250,11 @@ pub fn list_branches(repo_root: &str, integration_branch: &str) -> Result<Vec<Br
         )?,
     };
     Ok(parse_branch_refs(&text))
+}
+
+pub(crate) fn counted_branches(repo_root: &str, integration_branch: &str) -> Result<String> {
+    let counted = format!("--format=%(refname:short)%00%(committerdate:unix)%00%(ahead-behind:{integration_branch})%00%(subject)");
+    git(repo_root, &["for-each-ref", "--sort=-committerdate", &counted, "refs/heads"])
 }
 
 /// Parses lines of `name NUL unix-time NUL "ahead behind" (or empty) NUL subject`.

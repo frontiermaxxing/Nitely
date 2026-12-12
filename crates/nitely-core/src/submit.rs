@@ -1860,7 +1860,8 @@ impl Db {
     }
 
     fn read_reviews(&self, issue_key: &str, before: Option<i64>, limit: i64) -> Result<Vec<ReviewRecord>> {
-        let mut stmt = self.conn.prepare(
+        // Overview asks for the latest review of each open issue on the same connection.
+        let mut stmt = self.conn.prepare_cached(
             "SELECT issue_key, patch_id, commit_sha, reviewer, verdict, approver, reasons, findings, ts, note, batch_id, solution, gate, branch, after_event
              FROM review WHERE issue_key = ?1 COLLATE NOCASE AND (?2 IS NULL OR id < ?2) ORDER BY ts DESC, id DESC LIMIT ?3",
         )?;

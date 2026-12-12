@@ -474,7 +474,7 @@ fn realpath(p: &Path) -> Option<String> {
     }
 }
 
-/// `git::list_branches(root, integration)` read in process: every local branch, most recently
+/// `git::list_branches(root, integration)` read in process or batched for large repos: every local branch, most recently
 /// committed first (then by name), with its counts against `integration`, or None to ask git: an
 /// integration branch that names no commit, a branch whose short name git would spell longer
 /// because another ref shares it, a branch not on a commit, or a message that is not UTF-8.
@@ -484,8 +484,19 @@ pub(crate) fn branches(root: &Path, integration: &str) -> Option<Vec<crate::git:
     }
     let repo = open(root)?;
     let base = resolve(&repo, &format!("{integration}^{{commit}}"))??.detach();
+    // Each uncached pair below walks history twice. Git can count all tips in one
+    // traversal, worth the process start for a large branch list (especially in debug).
+    // Older Git lacks ahead-behind: retain in-process counts there.
+    const BATCH_AT: usize = 16;
+    let refs = repo.references().ok()?;
+    let branches = refs.local_branches().ok()?.collect::<Vec<_>>();
+    if branches.len() >= BATCH_AT {
+        if let Ok(text) = crate::git::counted_branches(root.to_str()?, integration) {
+            return Some(crate::git::parse_branch_refs(&text));
+        }
+    }
     let mut listed = Vec::new();
-    for reference in repo.references().ok()?.local_branches().ok()? {
+    for reference in branches {
         let mut reference = reference.ok()?;
         let full = reference.name().as_bstr().to_string();
         let short = full.strip_prefix("refs/heads/")?.to_string();
@@ -722,6 +733,16 @@ mod tests {
         assert_eq!(super::branches(&root, "main"), None);
         // No such integration branch: git's listing without counts answers.
         assert_eq!(super::branches(&root, "develop"), None);
+
+        // A large branch list uses a single Git traversal. Keep the divergent counts,
+        // ambiguous short name and ordering of the CLI even with many identical tips.
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        for n in 0..20 {
+            std::fs::write(root.join(format!(".git/refs/heads/extra-{n}")), &head).unwrap();
+        }
+        let expected = as_git().1;
+        assert!(expected.len() >= 20);
+        assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), expected);
         std::fs::remove_dir_all(&dir).ok();
     }
 
