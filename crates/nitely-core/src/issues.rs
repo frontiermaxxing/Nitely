@@ -143,7 +143,9 @@ pub(crate) fn idle_since(conn: &rusqlite::Connection, key: &str, sessions: &[(St
     if last.is_some_and(|t| t >= since) {
         return Ok(None);
     }
-    let mut stmt = conn.prepare("SELECT DISTINCT cwd FROM event WHERE issue_key = ?1 COLLATE NOCASE AND type = 'worktree' AND cwd IS NOT NULL")?;
+    // Read this issue's short history. Otherwise SQLite can scan every worktree event
+    // on the machine for *each* stale In Progress issue during every board refresh.
+    let mut stmt = conn.prepare("SELECT DISTINCT cwd FROM event WHERE issue_key = ?1 COLLATE NOCASE AND +type = 'worktree' AND cwd IS NOT NULL")?;
     let worktrees: Vec<String> = stmt.query_map([key], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let seen = sessions.iter().filter(|(cwd, _)| worktrees.iter().any(|w| crate::paths::is_within(cwd, w))).map(|(_, at)| *at).max();
     let last = last.unwrap_or(0).max(seen.unwrap_or(0));
@@ -659,8 +661,10 @@ fn rank(priority: i64) -> i64 {
 /// Every blocked-by relation, with whether each issue is open and its priority. Both ends are
 /// native issues, which are never deleted.
 struct Deps {
-    /// (blocked issue, blocker)
-    edges: Vec<(String, String)>,
+    // Preserve query order in both directions. A board read visits every issue, so looking
+    // up its neighbours must not scan every edge again.
+    blockers: HashMap<String, Vec<String>>,
+    dependents: HashMap<String, Vec<String>>,
     open: HashMap<String, bool>,
     priority: HashMap<String, i64>,
 }
@@ -674,7 +678,7 @@ impl Deps {
              JOIN issue b ON b.key = r.blocker_key
              ORDER BY r.issue_key, r.blocker_key",
         )?;
-        let mut deps = Deps { edges: Vec::new(), open: HashMap::new(), priority: HashMap::new() };
+        let mut deps = Deps { blockers: HashMap::new(), dependents: HashMap::new(), open: HashMap::new(), priority: HashMap::new() };
         let rows = stmt.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?))
         })?;
@@ -685,7 +689,8 @@ impl Deps {
             deps.open.insert(blocker.clone(), open(&blocker_type));
             deps.priority.insert(issue.clone(), issue_priority);
             deps.priority.insert(blocker.clone(), blocker_priority);
-            deps.edges.push((issue, blocker));
+            deps.blockers.entry(issue.clone()).or_default().push(blocker.clone());
+            deps.dependents.entry(blocker).or_default().push(issue);
         }
         Ok(deps)
     }
@@ -695,11 +700,11 @@ impl Deps {
     }
 
     fn blocked_by(&self, key: &str) -> Vec<String> {
-        self.edges.iter().filter(|(i, b)| i == key && self.is_open(b)).map(|(_, b)| b.clone()).collect()
+        self.blockers.get(key).into_iter().flatten().filter(|b| self.is_open(b)).cloned().collect()
     }
 
     fn blocks(&self, key: &str) -> Vec<String> {
-        self.edges.iter().filter(|(i, b)| b == key && self.is_open(i)).map(|(i, _)| i.clone()).collect()
+        self.dependents.get(key).into_iter().flatten().filter(|i| self.is_open(i)).cloned().collect()
     }
 
     /// `priority`, raised to the most urgent open issue `key` blocks, directly or transitively.
@@ -723,14 +728,12 @@ impl Deps {
         let mut seen = HashSet::new();
         let mut todo = vec![from.to_string()];
         while let Some(k) = todo.pop() {
-            for (i, b) in &self.edges {
-                if *i == k {
-                    if b == to {
-                        return true;
-                    }
-                    if seen.insert(b.clone()) {
-                        todo.push(b.clone());
-                    }
+            for b in self.blockers.get(&k).into_iter().flatten() {
+                if b == to {
+                    return true;
+                }
+                if seen.insert(b.clone()) {
+                    todo.push(b.clone());
                 }
             }
         }
@@ -1155,8 +1158,22 @@ impl Db {
     pub fn issue(&self, key: &str) -> Result<Option<IssueRecord>> {
         Ok(match self.issue_fields(key)? {
             Some(mut i) => {
-                Deps::load(&self.conn)?.fill(&mut i);
-                let changes = self.change_reviews()?.get(&i.key.to_uppercase()).copied().unwrap_or(0);
+                // Inbox details load one issue at a time. Most have no edges at all, so
+                // check the two indexed endpoints before loading the dependency graph.
+                let linked: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM issue_blocker WHERE issue_key = ?1)
+                         OR EXISTS(SELECT 1 FROM issue_blocker WHERE blocker_key = ?1)",
+                    [&i.key], |r| r.get(0),
+                )?;
+                if linked {
+                    Deps::load(&self.conn)?.fill(&mut i);
+                } else {
+                    i.urgency = i.priority;
+                }
+                let changes = self.conn.query_row(
+                    "SELECT COUNT(*) FROM review WHERE issue_key = ?1 COLLATE NOCASE AND verdict = 'changes'",
+                    [&i.key], |r| r.get(0),
+                )?;
                 i.track = track_of(&i, &self.timeline(&i.key)?, changes);
                 if i.track.stuck.is_none() && i.state == "In Progress" {
                     let ts = now();
@@ -3092,6 +3109,14 @@ mod tests {
         let batch = ["NIT-1".to_string(), "NIT-99".to_string()];
         assert!(db.change_blockers("NIT-4", &batch, &[], &h).is_err());
         assert_eq!(db.issue("NIT-4").unwrap().unwrap().blocked_by, vec!["NIT-3"]);
+
+        // A closed intermediate stops urgency flowing up, but remains a link for cycle checks.
+        db.move_issue("NIT-3", "Done", Some("finished"), None, &h).unwrap();
+        let issues = db.issues().unwrap();
+        let base = issues.iter().find(|i| i.key == "NIT-1").unwrap();
+        assert_eq!(base.blocks, ["NIT-2"]);
+        assert_eq!(base.urgency, base.priority);
+        assert!(db.add_blocker("NIT-1", "NIT-4", &h).is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 
