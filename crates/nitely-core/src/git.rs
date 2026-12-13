@@ -48,9 +48,11 @@ fn git(dir: &str, args: &[&str]) -> Result<String> {
     if let Some(answer) = crate::git_read::answer(std::path::Path::new(dir), args) {
         return answer;
     }
-    let mut cmd = crate::playbook::shell_free_command("git");
-    cmd.arg("-C").arg(dir).args(args);
-    let out = crate::playbook::run_git(&mut cmd).with_context(|| format!("running git in {dir}"))?;
+    git_output(crate::playbook::shell_free_command("git").arg("-C").arg(dir).args(args), dir, args)
+}
+
+fn git_output(cmd: &mut std::process::Command, dir: &str, args: &[&str]) -> Result<String> {
+    let out = crate::playbook::run_git(cmd).with_context(|| format!("running git in {dir}"))?;
     if !out.status.success() {
         bail!(
             "git {} failed in {dir}: {}",
@@ -255,12 +257,26 @@ pub fn list_branches(repo_root: &str, integration_branch: &str) -> Result<Vec<Br
     Ok(parse_branch_refs(&text))
 }
 
+/// Pair each count with the tip Git actually walked, even if a ref moved during the read.
+pub(crate) fn branch_counts(repo_root: &str, base: gix::ObjectId) -> Result<String> {
+    let format = format!("--format=%(objectname) %(ahead-behind:{base})");
+    let args = ["for-each-ref", &format, "refs/heads"];
+    // Only unmodified ancestry can be cached by ID. A graft, replacement ref or
+    // shallow boundary may appear even after the caller checked the repository.
+    let mut cmd = crate::playbook::shell_free_command("git");
+    cmd.arg("-C").arg(repo_root).args(args)
+        .env("GIT_GRAFT_FILE", "")
+        .env("GIT_SHALLOW_FILE", "")
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    git_output(&mut cmd, repo_root, &args)
+}
+
 /// Parses lines of `name NUL unix-time NUL "ahead behind" (or empty) NUL subject`.
 pub fn parse_branch_refs(text: &str) -> Vec<BranchRef> {
     text.lines()
         .filter_map(|line| {
             let mut f = line.splitn(4, '\0');
-            let name = f.next()?.trim();
+            let name = f.next()?;
             if name.is_empty() {
                 return None;
             }
@@ -423,8 +439,8 @@ mod tests {
     #[test]
     fn parses_branch_refs() {
         let text = "claude/nit-3-x\01792000000\02 5\0Fix the thing
-                    main\01792000100\00 0\0Land it
-                    old\0\0\0
+main\01792000100\00 0\0Land it
+old\0\0\0
 ";
         let b = parse_branch_refs(text);
         assert_eq!(b.len(), 3);

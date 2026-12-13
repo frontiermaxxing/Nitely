@@ -1557,6 +1557,7 @@ reason = "billing"
         assert_eq!((f.entry(&a).state.as_str(), f.entry(&b).state.as_str(), f.entry(&c).state.as_str()), ("landed", "sent_back", "landed"), "{}", f.error(&b));
         let (ra, rb, rc) = (f.db.reviews(&a).unwrap().remove(0), f.db.reviews(&b).unwrap().remove(0), f.db.reviews(&c).unwrap().remove(0));
         assert!(ra.batch_id.is_some() && ra.batch_id == rb.batch_id && rb.batch_id == rc.batch_id, "{ra:?} {rb:?}");
+        assert_eq!(ra.gate.as_ref().unwrap().commit, ra.commit_sha, "the reviewed revision retains its exact gate evidence");
         assert_eq!((ra.verdict.as_str(), rb.verdict.as_str(), rc.verdict.as_str()), ("pass", "changes", "pass"));
         assert_eq!(rb.findings[0].text, "Wrong total: shared.txt, the second line");
         assert_eq!(f.db.issue(&b).unwrap().unwrap().state, "In Progress", "back to its agent");
@@ -1579,8 +1580,12 @@ reason = "billing"
         sh(&f.repo, &["add", "."]);
         sh(&f.repo, &["commit", "-q", "-m", "landed meanwhile"]);
         sh(&wt, &["rebase", "-q", "main"]);
+        let gated = f.db.latest_review(&e).unwrap().unwrap().gate.unwrap().commit;
         f.queue_and_run(&[&e]);
         assert_eq!((called(), f.entry(&e).state.as_str()), (3, "landed"), "{}", f.error(&e));
+        let rebased = f.db.latest_review(&e).unwrap().unwrap();
+        assert_ne!(rebased.commit_sha, gated);
+        assert_eq!(rebased.gate.unwrap().commit, gated, "a rebase cannot transfer gate evidence to the new tip");
         std::fs::remove_dir_all(&f.base).ok();
     }
 
