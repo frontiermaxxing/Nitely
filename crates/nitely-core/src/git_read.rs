@@ -485,6 +485,15 @@ pub(crate) fn branches(root: &Path, integration: &str) -> Option<Vec<crate::git:
         return None;
     }
     let repo = open(root)?;
+    // A graft or a shallow boundary changes ancestry without changing the IDs.
+    // Let Git answer those listings without consulting or populating our cache.
+    if std::env::var_os("GIT_GRAFT_FILE").is_some()
+        || std::env::var_os("GIT_SHALLOW_FILE").is_some()
+        || repo.common_dir().join("info/grafts").try_exists().ok()?
+        || repo.common_dir().join("shallow").try_exists().ok()?
+    {
+        return None;
+    }
     let base = resolve(&repo, &format!("{integration}^{{commit}}"))??.detach();
     let mut listed = Vec::new();
     for reference in repo.references().ok()?.local_branches().ok()? {
@@ -777,9 +786,22 @@ mod tests {
             let plain = expected.iter().find(|b| b.name == "feature").unwrap();
             let other = expected.iter().find(|b| b.name == "\u{a0}feature").unwrap();
             assert_ne!(plain.ahead, other.ahead);
+            // A graft changes ancestry while preserving every ref and object ID.
+            // Do not store those counts in the ordinary cache, or reuse it under a graft.
+            let grafts = root.join(".git/info/grafts");
+            std::fs::create_dir_all(grafts.parent().unwrap()).unwrap();
+            let graft = || std::fs::write(&grafts, format!("{}\n", head.id)).unwrap();
+            graft();
+            let grafted = as_git().1;
+            assert_ne!(grafted, expected);
+            assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), grafted);
+            std::fs::remove_file(&grafts).unwrap();
             for _ in 0..2 {
                 assert_eq!(super::branches(&root, "main").unwrap(), expected);
             }
+            graft();
+            assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), grafted);
+            std::fs::remove_file(&grafts).unwrap();
             git(&root, &["commit", "-q", "--allow-empty", "-m", "new base"]);
             assert_eq!(super::branches(&root, "main"), Some(as_git().1));
             git(&x, &["commit", "-q", "--allow-empty", "-m", "one new tip"]);
