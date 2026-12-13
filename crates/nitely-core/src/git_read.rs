@@ -476,6 +476,19 @@ fn realpath(p: &Path) -> Option<String> {
     }
 }
 
+/// Mutable ancestry must go through Git without consulting or filling the count
+/// cache. An empty marker has no boundaries, so older Git can still use our counts.
+fn ordinary_history(repo: &gix::Repository) -> bool {
+    let empty = |name| match std::fs::metadata(repo.common_dir().join(name)) {
+        Ok(meta) => meta.is_file() && meta.len() == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    std::env::var_os("GIT_GRAFT_FILE").is_none()
+        && std::env::var_os("GIT_SHALLOW_FILE").is_none()
+        && empty("info/grafts")
+        && empty("shallow")
+}
+
 /// `git::list_branches(root, integration)` read in process or batched for large repos: every local branch, most recently
 /// committed first (then by name), with its counts against `integration`, or None to ask git: an
 /// integration branch that names no commit, a branch whose short name git would spell longer
@@ -485,13 +498,7 @@ pub(crate) fn branches(root: &Path, integration: &str) -> Option<Vec<crate::git:
         return None;
     }
     let repo = open(root)?;
-    // A graft or a shallow boundary changes ancestry without changing the IDs.
-    // Let Git answer those listings without consulting or populating our cache.
-    if std::env::var_os("GIT_GRAFT_FILE").is_some()
-        || std::env::var_os("GIT_SHALLOW_FILE").is_some()
-        || repo.common_dir().join("info/grafts").try_exists().ok()?
-        || repo.common_dir().join("shallow").try_exists().ok()?
-    {
+    if !ordinary_history(&repo) {
         return None;
     }
     let base = resolve(&repo, &format!("{integration}^{{commit}}"))??.detach();
@@ -516,6 +523,9 @@ pub(crate) fn branches(root: &Path, integration: &str) -> Option<Vec<crate::git:
     let missing: HashSet<_> = listed.iter().map(|(_, tip, _)| *tip).filter(|tip| !counts.contains_key(tip)).collect();
     if !missing.is_empty() {
         let fresh = count_missing(&repo, root, base, &missing)?;
+        if !ordinary_history(&repo) {
+            return None;
+        }
         remember_counts(base, &fresh);
         counts.extend(fresh);
     }
@@ -788,12 +798,15 @@ mod tests {
             assert_ne!(plain.ahead, other.ahead);
             // A graft changes ancestry while preserving every ref and object ID.
             // Do not store those counts in the ordinary cache, or reuse it under a graft.
+            let raw_counts = || crate::git::branch_counts(root.to_str().unwrap(), head.id).unwrap();
+            let normal = raw_counts();
             let grafts = root.join(".git/info/grafts");
             std::fs::create_dir_all(grafts.parent().unwrap()).unwrap();
             let graft = || std::fs::write(&grafts, format!("{}\n", head.id)).unwrap();
             graft();
             let grafted = as_git().1;
             assert_ne!(grafted, expected);
+            assert_eq!(raw_counts(), normal, "a graft appearing mid-read cannot poison the batch cache");
             assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), grafted);
             std::fs::remove_file(&grafts).unwrap();
             for _ in 0..2 {
@@ -802,6 +815,13 @@ mod tests {
             graft();
             assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), grafted);
             std::fs::remove_file(&grafts).unwrap();
+            let shallow = root.join(".git/shallow");
+            std::fs::write(&shallow, "").unwrap();
+            assert_eq!(super::branches(&root, "main").unwrap(), expected);
+            std::fs::write(&shallow, format!("{}\n", head.id)).unwrap();
+            assert_eq!(raw_counts(), normal, "a concurrent shallow boundary cannot poison the cache");
+            assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), as_git().1);
+            std::fs::remove_file(shallow).unwrap();
             git(&root, &["commit", "-q", "--allow-empty", "-m", "new base"]);
             assert_eq!(super::branches(&root, "main"), Some(as_git().1));
             git(&x, &["commit", "-q", "--allow-empty", "-m", "one new tip"]);
