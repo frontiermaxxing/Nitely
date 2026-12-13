@@ -92,7 +92,7 @@ fn files_fingerprint() -> u64 {
 /// What moves when branches, commits or worktrees change, for a repo's main checkout.
 fn stamp_repo(root: &Path, h: &mut DefaultHasher) {
     let git = root.join(".git");
-    for name in ["HEAD", "packed-refs"] {
+    for name in ["HEAD", "packed-refs", "worktrees", "refs"] {
         stamp(&git.join(name), h);
     }
     stamp_refs(&git.join("refs"), 4, h);
@@ -101,8 +101,8 @@ fn stamp_repo(root: &Path, h: &mut DefaultHasher) {
     }
 }
 
-/// Directory order is unspecified. Hash the entries in a stable order, without
-/// mixing in directory mtimes that can change independently of the refs.
+/// read_dir order is unspecified. An unchanged set of refs or worktrees must
+/// contribute to the hash in the same order on every scan.
 fn entries(dir: &Path) -> Vec<(std::path::PathBuf, std::fs::DirEntry)> {
     let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut entries: Vec<_> = list.flatten().map(|e| (e.path(), e)).collect();
@@ -110,21 +110,18 @@ fn entries(dir: &Path) -> Vec<(std::path::PathBuf, std::fs::DirEntry)> {
     entries
 }
 
-/// On Windows read_dir already supplies metadata, so avoid reopening every ref
-/// twice per poll. Keep the directory timestamp at the limit of our traversal.
+/// A rename can replace a ref without changing its file timestamp. Keep the
+/// parent timestamp too. Windows directory listings can have stale metadata for
+/// subdirectories, so query those directly, keeping the fast path for loose refs.
 fn stamp_refs(dir: &Path, depth: usize, h: &mut DefaultHasher) {
     for (path, e) in entries(dir) {
-        if path.extension().is_some_and(|ext| ext == "lock") {
-            continue; // Git stages ref updates here before renaming them into place.
-        }
         let meta = match e.metadata() {
-            Ok(m) if !m.is_symlink() => Some(m),
+            Ok(m) if !(m.is_symlink() || cfg!(windows) && m.is_dir()) => Some(m),
             _ => std::fs::metadata(&path).ok(),
         };
-        if depth > 1 && meta.as_ref().is_some_and(|m| m.is_dir()) {
+        stamp_meta(&path, meta.as_ref(), h);
+        if depth > 1 && meta.is_some_and(|m| m.is_dir()) {
             stamp_refs(&path, depth - 1, h);
-        } else {
-            stamp_meta(&path, meta.as_ref(), h);
         }
     }
 }
@@ -184,18 +181,41 @@ mod tests {
         let b = repo_fingerprint(&repo);
         assert_ne!(b, a, "a new branch is seen");
         assert_eq!(b, repo_fingerprint(&repo), "an idle repo stays quiet");
-        let lock = repo.join(".git/refs/heads/claude/nit-2-x.lock");
-        std::fs::write(&lock, b"pending").unwrap();
-        assert_eq!(b, repo_fingerprint(&repo), "a pending ref update is not a branch");
-        std::fs::remove_file(lock).unwrap();
-        assert_eq!(b, repo_fingerprint(&repo), "an aborted update leaves the same refs");
         // Advancing a file within an existing directory need not change its parent's mtime.
         let file = std::fs::File::options().write(true).open(repo.join(".git/refs/heads/claude/nit-2-x")).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
         drop(file);
         assert_ne!(repo_fingerprint(&repo), b, "a moved nested ref is seen");
+        let moved = repo_fingerprint(&repo);
         git(&["branch", "-D", "claude/nit-2-x"]);
-        assert_eq!(repo_fingerprint(&repo), a, "deleting the branch restores the original refs");
+        assert_ne!(repo_fingerprint(&repo), moved, "a deleted ref is seen");
+        std::fs::remove_dir_all(&repo).ok();
+    }
+
+    #[test]
+    fn replacing_a_ref_with_its_original_timestamp_is_seen() {
+        let repo = crate::paths::unique_temp("nitely-watch-replace", "");
+        let heads = repo.join(".git/refs/heads");
+        std::fs::create_dir_all(&heads).unwrap();
+        let branch = heads.join("topic");
+        let replacement = repo.join("replacement");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for (path, id) in [(&branch, "1"), (&replacement, "2")] {
+            std::fs::write(path, id.repeat(40)).unwrap();
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+        }
+        // Put the directory clock in the past so the rename is observable even
+        // on a filesystem where both operations fall within one clock tick.
+        let mut options = std::fs::File::options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.access_mode(0x100).custom_flags(0x02000000); // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+        }
+        options.read(true).open(&heads).unwrap().set_modified(old).unwrap();
+        let before = repo_fingerprint(&repo);
+        std::fs::rename(replacement, branch).unwrap();
+        assert_ne!(repo_fingerprint(&repo), before);
         std::fs::remove_dir_all(&repo).ok();
     }
 }
