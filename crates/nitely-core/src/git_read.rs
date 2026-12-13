@@ -9,7 +9,9 @@
 //! git would quote, a merge with several bases, a repository gix cannot open) falls back.
 
 use anyhow::Result;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 /// git's answer to `args` in `dir`, read in process, or None to ask the git CLI.
 pub(crate) fn answer(dir: &Path, args: &[&str]) -> Option<Result<String>> {
@@ -474,7 +476,20 @@ fn realpath(p: &Path) -> Option<String> {
     }
 }
 
-/// `git::list_branches(root, integration)` read in process: every local branch, most recently
+/// Mutable ancestry must go through Git without consulting or filling the count
+/// cache. An empty marker has no boundaries, so older Git can still use our counts.
+fn ordinary_history(repo: &gix::Repository) -> bool {
+    let empty = |name| match std::fs::metadata(repo.common_dir().join(name)) {
+        Ok(meta) => meta.is_file() && meta.len() == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    std::env::var_os("GIT_GRAFT_FILE").is_none()
+        && std::env::var_os("GIT_SHALLOW_FILE").is_none()
+        && empty("info/grafts")
+        && empty("shallow")
+}
+
+/// `git::list_branches(root, integration)` read in process or batched for large repos: every local branch, most recently
 /// committed first (then by name), with its counts against `integration`, or None to ask git: an
 /// integration branch that names no commit, a branch whose short name git would spell longer
 /// because another ref shares it, a branch not on a commit, or a message that is not UTF-8.
@@ -483,6 +498,9 @@ pub(crate) fn branches(root: &Path, integration: &str) -> Option<Vec<crate::git:
         return None;
     }
     let repo = open(root)?;
+    if !ordinary_history(&repo) {
+        return None;
+    }
     let base = resolve(&repo, &format!("{integration}^{{commit}}"))??.detach();
     let mut listed = Vec::new();
     for reference in repo.references().ok()?.local_branches().ok()? {
@@ -497,39 +515,86 @@ pub(crate) fn branches(root: &Path, integration: &str) -> Option<Vec<crate::git:
         let message = commit.message_raw().ok()?;
         let subject = std::str::from_utf8(gix::objs::commit::MessageRef::from_bytes(message).summary().as_ref()).ok()?.trim().to_string();
         let tip = commit.id;
-        let (ahead, behind) = counts(&repo, tip, base)?;
-        listed.push((full, crate::git::BranchRef { name: short, ahead: Some(ahead), behind: Some(behind), last_commit_subject: (!subject.is_empty()).then_some(subject), last_commit_at: Some(at) }));
+        listed.push((full, tip, crate::git::BranchRef { name: short, ahead: None, behind: None, last_commit_subject: (!subject.is_empty()).then_some(subject), last_commit_at: Some(at) }));
     }
-    listed.sort_by(|(an, a), (bn, b)| b.last_commit_at.cmp(&a.last_commit_at).then_with(|| an.cmp(bn)));
-    Some(listed.into_iter().map(|(_, b)| b).collect())
+    // Count only distinct missing pairs. One new tip among hundreds of cached ones
+    // should cost one walk in each direction, not another traversal of every branch.
+    let mut counts = cached_counts(base, listed.iter().map(|(_, tip, _)| *tip));
+    let missing: HashSet<_> = listed.iter().map(|(_, tip, _)| *tip).filter(|tip| !counts.contains_key(tip)).collect();
+    if !missing.is_empty() {
+        let fresh = count_missing(&repo, root, base, &missing)?;
+        if !ordinary_history(&repo) {
+            return None;
+        }
+        remember_counts(base, &fresh);
+        counts.extend(fresh);
+    }
+    for (_, tip, row) in &mut listed {
+        let &(ahead, behind) = counts.get(tip)?;
+        row.ahead = Some(ahead);
+        row.behind = Some(behind);
+    }
+    listed.sort_by(|(an, _, a), (bn, _, b)| b.last_commit_at.cmp(&a.last_commit_at).then_with(|| an.cmp(bn)));
+    Some(listed.into_iter().map(|(_, _, b)| b).collect())
 }
 
-/// A branch's (ahead, behind) against the integration branch. Commit ids name their whole history,
-/// so the counts for a pair never change: they are kept for the process, and a board refresh after
-/// one ref moved counts only that branch again, not every branch of every repo (NIT-730).
-fn counts(repo: &gix::Repository, tip: gix::ObjectId, base: gix::ObjectId) -> Option<(u32, u32)> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    type Counts = HashMap<(gix::ObjectId, gix::ObjectId), (u32, u32)>;
-    static KNOWN: OnceLock<Mutex<Counts>> = OnceLock::new();
-    let known = KNOWN.get_or_init(Default::default);
-    if let Some(c) = known.lock().unwrap_or_else(|e| e.into_inner()).get(&(tip, base)) {
-        return Some(*c);
+type Counts = HashMap<gix::ObjectId, (u32, u32)>;
+type CountCache = HashMap<(gix::ObjectId, gix::ObjectId), (u32, u32)>;
+
+/// Commit IDs fix both histories. Keep the lock only for the lookups and inserts,
+/// never across Git or a walk in a different repository.
+fn known_counts() -> std::sync::MutexGuard<'static, CountCache> {
+    static KNOWN: OnceLock<Mutex<CountCache>> = OnceLock::new();
+    KNOWN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn cached_counts(base: gix::ObjectId, tips: impl Iterator<Item = gix::ObjectId>) -> Counts {
+    let known = known_counts();
+    tips.filter_map(|tip| known.get(&(tip, base)).map(|&pair| (tip, pair))).collect()
+}
+
+fn remember_counts(base: gix::ObjectId, fresh: &Counts) {
+    let mut known = known_counts();
+    for (&tip, &pair) in fresh {
+        if known.len() >= 20_000 {
+            known.clear();
+        }
+        known.insert((tip, base), pair);
     }
-    let c = (count(repo, tip, base)?, count(repo, base, tip)?);
-    let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
-    // Pairs whose branch or base moved on are never asked again; a bound keeps them from piling up.
-    if known.len() >= 20_000 {
-        known.clear();
+}
+
+fn count_missing(repo: &gix::Repository, root: &Path, base: gix::ObjectId, missing: &HashSet<gix::ObjectId>) -> Option<Counts> {
+    // For a large cold listing, Git walks all tips in one pass. Use immutable IDs
+    // on both sides: a concurrent checkout cannot poison the cache for another tip.
+    let mut fresh = Counts::new();
+    if missing.len() >= 16 {
+        if let Ok(text) = crate::git::branch_counts(root.to_str()?, base) {
+            for line in text.lines() {
+                let mut fields = line.split_ascii_whitespace();
+                let tip = gix::ObjectId::from_hex(fields.next()?.as_bytes()).ok()?;
+                if missing.contains(&tip) {
+                    fresh.insert(tip, (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?));
+                }
+            }
+        }
     }
-    known.insert((tip, base), c);
-    Some(c)
+    // Also covers older Git without ahead-behind and refs that moved during the batch.
+    for &tip in missing {
+        if let std::collections::hash_map::Entry::Vacant(entry) = fresh.entry(tip) {
+            entry.insert((count(repo, tip, base)?, count(repo, base, tip)?));
+        }
+    }
+    Some(fresh)
 }
 
 /// How many commits `from` reaches that `not` does not.
 fn count(repo: &gix::Repository, from: gix::ObjectId, not: gix::ObjectId) -> Option<u32> {
     let mut n = 0u32;
-    for commit in repo.rev_walk([from]).with_hidden([not]).all().ok()? {
+    // Walk the parent IDs in the objects directly. Repository::rev_walk rereads
+    // the shallow file at traversal time, so a temporary boundary could otherwise
+    // be remembered as the permanent history of this pair. Missing objects fall
+    // through to Git without caching a partial count.
+    for commit in gix::traverse::commit::Simple::new([from], &repo.objects).hide([not]).ok()? {
         commit.ok()?;
         n += 1;
     }
@@ -717,9 +782,69 @@ mod tests {
         assert!(branches.iter().any(|b| b.ahead == Some(1) && b.behind == Some(1)));
         assert_eq!(super::branches(&root, "main"), Some(branches));
 
+        // Distinct uncached tips exercise the batch. A warm listing and a single
+        // moved ref must still have the same counts as Git, with exact ref names.
+        {
+            let repo = super::open(&root).unwrap();
+            let head = repo.head_commit().unwrap();
+            let heads = root.join(".git/refs/heads");
+            std::fs::write(heads.join("feature"), head.id.to_string()).unwrap();
+            for n in 0..20 {
+                let mut commit = gix::objs::Commit::try_from(head.decode().unwrap()).unwrap();
+                commit.message = format!("other tip {n}\n").into();
+                let id = repo.write_object(commit).unwrap();
+                let name = if n == 0 { "\u{a0}feature".to_string() } else { format!("extra-{n}") };
+                std::fs::write(heads.join(name), id.to_string()).unwrap();
+            }
+            let expected = as_git().1;
+            let plain = expected.iter().find(|b| b.name == "feature").unwrap();
+            let other = expected.iter().find(|b| b.name == "\u{a0}feature").unwrap();
+            assert_ne!(plain.ahead, other.ahead);
+            // A graft changes ancestry while preserving every ref and object ID.
+            // Do not store those counts in the ordinary cache, or reuse it under a graft.
+            let raw_counts = || crate::git::branch_counts(root.to_str().unwrap(), head.id).unwrap();
+            let normal = raw_counts();
+            let grafts = root.join(".git/info/grafts");
+            std::fs::create_dir_all(grafts.parent().unwrap()).unwrap();
+            let graft = || std::fs::write(&grafts, format!("{}\n", head.id)).unwrap();
+            graft();
+            let grafted = as_git().1;
+            assert_ne!(grafted, expected);
+            assert_eq!(raw_counts(), normal, "a graft appearing mid-read cannot poison the batch cache");
+            assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), grafted);
+            std::fs::remove_file(&grafts).unwrap();
+            for _ in 0..2 {
+                assert_eq!(super::branches(&root, "main").unwrap(), expected);
+            }
+            graft();
+            assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), grafted);
+            std::fs::remove_file(&grafts).unwrap();
+            let shallow = root.join(".git/shallow");
+            std::fs::write(&shallow, "").unwrap();
+            assert_eq!(super::branches(&root, "main").unwrap(), expected);
+            std::fs::write(&shallow, format!("{}\n", head.id)).unwrap();
+            assert_eq!(raw_counts(), normal, "a concurrent shallow boundary cannot poison the cache");
+            assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), as_git().1);
+            // The small-miss path must also follow the original parents while a
+            // temporary boundary is present. The new tip is two ahead of HEAD^.
+            let mut child = gix::objs::Commit::try_from(head.decode().unwrap()).unwrap();
+            let grandparent = child.parents[0];
+            child.parents[0] = head.id;
+            let tip = repo.write_object(child).unwrap().detach();
+            std::fs::write(&shallow, format!("{tip}\n")).unwrap();
+            let one = super::count_missing(&repo, &root, grandparent, &HashSet::from([tip])).unwrap();
+            assert_eq!(one[&tip], (2, 0));
+            std::fs::remove_file(shallow).unwrap();
+            git(&root, &["commit", "-q", "--allow-empty", "-m", "new base"]);
+            assert_eq!(super::branches(&root, "main"), Some(as_git().1));
+            git(&x, &["commit", "-q", "--allow-empty", "-m", "one new tip"]);
+            assert_eq!(super::branches(&root, "main"), Some(as_git().1));
+        }
+
         // A tag that shares a branch's name makes git spell the branch longer: left to git.
         git(&root, &["tag", "same-second-a"]);
         assert_eq!(super::branches(&root, "main"), None);
+        assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), as_git().1);
         // No such integration branch: git's listing without counts answers.
         assert_eq!(super::branches(&root, "develop"), None);
         std::fs::remove_dir_all(&dir).ok();

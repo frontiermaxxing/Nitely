@@ -11,8 +11,8 @@
 use anyhow::Result;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::Config;
 use crate::db::Db;
@@ -22,24 +22,39 @@ pub struct Watcher {
     db: Db,
     data_version: i64,
     files: u64,
+    next_scan: Instant,
 }
 
 impl Watcher {
     pub fn new() -> Result<Watcher> {
         let db = Db::open_default()?;
         let data_version = db.data_version()?;
-        Ok(Watcher { db, data_version, files: files_fingerprint() })
+        let (files, next_scan) = scan_files();
+        Ok(Watcher { db, data_version, files, next_scan })
     }
 
-    /// True when anything changed since the last call.
+    /// Always check the database. Space out expensive filesystem scans independently
+    /// so an idle window watching many worktrees does not keep a core busy.
     pub fn changed(&mut self) -> Result<bool> {
         let version = self.db.data_version()?;
-        let files = files_fingerprint();
-        let changed = version != self.data_version || files != self.files;
+        let changed = version != self.data_version;
         self.data_version = version;
-        self.files = files;
-        Ok(changed)
+        if Instant::now() < self.next_scan {
+            return Ok(changed);
+        }
+        let before = self.files;
+        (self.files, self.next_scan) = scan_files();
+        Ok(changed || self.files != before)
     }
+}
+
+/// Aim for about 1% of a core between polls, with at most three seconds of backoff
+/// even when a filesystem is slow. A small repo still gets checked on every tick.
+fn scan_files() -> (u64, Instant) {
+    let start = Instant::now();
+    let files = files_fingerprint();
+    let delay = start.elapsed().saturating_mul(100).min(Duration::from_secs(3));
+    (files, Instant::now() + delay)
 }
 
 impl Db {
@@ -55,9 +70,7 @@ pub fn repos_fingerprint(config: &Config) -> u64 {
     let mut h = DefaultHasher::new();
     stamp(&paths::config_path(), &mut h);
     for repo in &config.repos {
-        for path in git_paths(Path::new(&repo.root)) {
-            stamp(&path, &mut h);
-        }
+        stamp_repo(Path::new(&repo.root), &mut h);
     }
     h.finish()
 }
@@ -65,9 +78,7 @@ pub fn repos_fingerprint(config: &Config) -> u64 {
 /// `repos_fingerprint` for one repo: what moves when its refs, HEADs or worktree list change.
 pub fn repo_fingerprint(root: &Path) -> u64 {
     let mut h = DefaultHasher::new();
-    for path in git_paths(root) {
-        stamp(&path, &mut h);
-    }
+    stamp_repo(root, &mut h);
     h.finish()
 }
 
@@ -79,39 +90,47 @@ fn files_fingerprint() -> u64 {
 }
 
 /// What moves when branches, commits or worktrees change, for a repo's main checkout.
-fn git_paths(root: &Path) -> Vec<PathBuf> {
+fn stamp_repo(root: &Path, h: &mut DefaultHasher) {
     let git = root.join(".git");
-    let mut out = vec![git.join("HEAD"), git.join("packed-refs"), git.join("worktrees")];
-    dirs_under(&git.join("refs"), 4, &mut out);
+    for name in ["HEAD", "packed-refs", "worktrees", "refs"] {
+        stamp(&git.join(name), h);
+    }
+    stamp_refs(&git.join("refs"), 4, h);
     if let Ok(entries) = std::fs::read_dir(git.join("worktrees")) {
         for e in entries.flatten() {
-            out.push(e.path().join("HEAD"));
+            stamp(&e.path().join("HEAD"), h);
         }
     }
-    out
 }
 
-/// A directory's mtime changes when an entry in it is added or removed; a ref file's when it moves.
-fn dirs_under(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    out.push(dir.to_path_buf());
+/// A directory changes when entries come or go, a ref file when it moves. On Windows
+/// read_dir already supplies metadata, so avoid reopening every ref twice per poll.
+fn stamp_refs(dir: &Path, depth: usize, h: &mut DefaultHasher) {
     if depth == 0 {
         return;
     }
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                dirs_under(&p, depth - 1, out);
-            } else {
-                out.push(p);
+            let path = e.path();
+            let meta = match e.metadata() {
+                Ok(m) if !m.is_symlink() => Some(m),
+                _ => std::fs::metadata(&path).ok(),
+            };
+            stamp_meta(&path, meta.as_ref(), h);
+            if meta.is_some_and(|m| m.is_dir()) {
+                stamp_refs(&path, depth - 1, h);
             }
         }
     }
 }
 
 fn stamp(path: &Path, h: &mut DefaultHasher) {
+    stamp_meta(path, std::fs::metadata(path).ok().as_ref(), h);
+}
+
+fn stamp_meta(path: &Path, meta: Option<&std::fs::Metadata>, h: &mut DefaultHasher) {
     path.hash(h);
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let modified = meta.and_then(|m| m.modified().ok());
     modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(h);
 }
 
@@ -123,10 +142,13 @@ mod tests {
     fn data_version_moves_on_another_connections_commit() {
         let path = crate::paths::unique_temp("nitely-watch", ".db");
         let watcher_db = Db::open(&path).unwrap();
-        let before = watcher_db.data_version().unwrap();
-        assert_eq!(watcher_db.data_version().unwrap(), before, "no change, no move");
+        let data_version = watcher_db.data_version().unwrap();
+        let mut watcher = Watcher { db: watcher_db, data_version, files: 0, next_scan: Instant::now() + Duration::from_secs(60) };
+        assert!(!watcher.changed().unwrap());
         Db::open(&path).unwrap().create_project("NIT", "Nitely").unwrap();
-        assert_ne!(watcher_db.data_version().unwrap(), before);
+        assert!(watcher.changed().unwrap(), "a database commit does not wait for a repo scan");
+        assert!(!watcher.changed().unwrap(), "one commit wakes the board only once");
+        drop(watcher);
         std::fs::remove_file(&path).ok();
     }
 
@@ -152,15 +174,16 @@ mod tests {
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
-        let print = |paths: Vec<PathBuf>| {
-            let mut h = DefaultHasher::new();
-            paths.iter().for_each(|p| stamp(p, &mut h));
-            h.finish()
-        };
-        let a = print(git_paths(&repo));
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        let a = repo_fingerprint(&repo);
         git(&["branch", "claude/nit-2-x"]);
-        assert_ne!(print(git_paths(&repo)), a, "a new branch is seen");
+        let b = repo_fingerprint(&repo);
+        assert_ne!(b, a, "a new branch is seen");
+        assert_eq!(b, repo_fingerprint(&repo), "an idle repo stays quiet");
+        // Advancing a file within an existing directory need not change its parent's mtime.
+        let file = std::fs::File::options().write(true).open(repo.join(".git/refs/heads/claude/nit-2-x")).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+        drop(file);
+        assert_ne!(repo_fingerprint(&repo), b, "a moved nested ref is seen");
         std::fs::remove_dir_all(&repo).ok();
     }
 }
