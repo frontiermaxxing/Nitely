@@ -251,7 +251,7 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
     let stop = crate::lanes::GateStop::default();
     let mut early = start_early_review(db, &root, &issue, &worktree, &branch, &since, &checked_head, &files, quick || opts.skip_review || tracking, &stop, actor)?;
     let early_started = early.is_some();
-    let gate = match stop.watch(|| playbook::run_automatic_gate(db, &root, &worktree, &[&issue.key], actor, crate::lanes::Kind::Gate)) {
+    let mut gate = match stop.watch(|| playbook::run_automatic_gate(db, &root, &worktree, &[&issue.key], actor, crate::lanes::Kind::Gate)) {
         Err(_) if stop.stopped() => stopped_gate(&checked_head),
         gate => gate?,
     };
@@ -266,8 +266,12 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         crate::verification::record(db,&issue,verification,actor)?;
     }
     if let Some(note)=crate::verification::checks_note(&gate) {db.add_note(&issue.key,&note,"verification_checks",actor)?;}
+    // The gate reports an abbreviated ID. Store its resolved commit so a later batch
+    // review of the same revision can match the evidence exactly, even after a rebase
+    // moves HEAD. Never substitute the current tip for the revision actually checked.
+    gate.commit = crate::land::rev(&worktree, &gate.commit)?;
     let submitted_patch = patch_id_range(&worktree, &since, &gate.commit)?;
-    let gate_ran_on_it = git(&worktree, &["rev-parse", "--verify", &format!("{}^{{commit}}", gate.commit)])?.trim() == handed_in;
+    let gate_ran_on_it = gate.commit == handed_in;
     let mut out = Submitted {
         verification,
         issue: issue.key.clone(),

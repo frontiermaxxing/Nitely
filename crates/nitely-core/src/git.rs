@@ -236,7 +236,10 @@ pub fn list_branches(repo_root: &str, integration_branch: &str) -> Result<Vec<Br
     if let Some(branches) = crate::git_read::branches(std::path::Path::new(repo_root), integration_branch) {
         return Ok(branches);
     }
-    let text = match counted_branches(repo_root, integration_branch) {
+    let counted = format!(
+        "--format=%(refname:short)%00%(committerdate:unix)%00%(ahead-behind:{integration_branch})%00%(subject)"
+    );
+    let text = match git(repo_root, &["for-each-ref", "--sort=-committerdate", &counted, "refs/heads"]) {
         Ok(text) => text,
         // An older git, or no integration branch to count against: list them without counts.
         Err(_) => git(
@@ -252,9 +255,10 @@ pub fn list_branches(repo_root: &str, integration_branch: &str) -> Result<Vec<Br
     Ok(parse_branch_refs(&text))
 }
 
-pub(crate) fn counted_branches(repo_root: &str, integration_branch: &str) -> Result<String> {
-    let counted = format!("--format=%(refname:short)%00%(committerdate:unix)%00%(ahead-behind:{integration_branch})%00%(subject)");
-    git(repo_root, &["for-each-ref", "--sort=-committerdate", &counted, "refs/heads"])
+/// Pair each count with the tip Git actually walked, even if a ref moved during the read.
+pub(crate) fn branch_counts(repo_root: &str, base: gix::ObjectId) -> Result<String> {
+    let format = format!("--format=%(objectname) %(ahead-behind:{base})");
+    git(repo_root, &["for-each-ref", &format, "refs/heads"])
 }
 
 /// Parses lines of `name NUL unix-time NUL "ahead behind" (or empty) NUL subject`.
@@ -262,7 +266,7 @@ pub fn parse_branch_refs(text: &str) -> Vec<BranchRef> {
     text.lines()
         .filter_map(|line| {
             let mut f = line.splitn(4, '\0');
-            let name = f.next()?.trim();
+            let name = f.next()?;
             if name.is_empty() {
                 return None;
             }
@@ -425,8 +429,8 @@ mod tests {
     #[test]
     fn parses_branch_refs() {
         let text = "claude/nit-3-x\01792000000\02 5\0Fix the thing
-                    main\01792000100\00 0\0Land it
-                    old\0\0\0
+main\01792000100\00 0\0Land it
+old\0\0\0
 ";
         let b = parse_branch_refs(text);
         assert_eq!(b.len(), 3);
