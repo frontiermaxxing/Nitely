@@ -590,7 +590,11 @@ fn count_missing(repo: &gix::Repository, root: &Path, base: gix::ObjectId, missi
 /// How many commits `from` reaches that `not` does not.
 fn count(repo: &gix::Repository, from: gix::ObjectId, not: gix::ObjectId) -> Option<u32> {
     let mut n = 0u32;
-    for commit in repo.rev_walk([from]).with_hidden([not]).all().ok()? {
+    // Walk the parent IDs in the objects directly. Repository::rev_walk rereads
+    // the shallow file at traversal time, so a temporary boundary could otherwise
+    // be remembered as the permanent history of this pair. Missing objects fall
+    // through to Git without caching a partial count.
+    for commit in gix::traverse::commit::Simple::new([from], &repo.objects).hide([not]).ok()? {
         commit.ok()?;
         n += 1;
     }
@@ -821,6 +825,15 @@ mod tests {
             std::fs::write(&shallow, format!("{}\n", head.id)).unwrap();
             assert_eq!(raw_counts(), normal, "a concurrent shallow boundary cannot poison the cache");
             assert_eq!(crate::git::list_branches(root.to_str().unwrap(), "main").unwrap(), as_git().1);
+            // The small-miss path must also follow the original parents while a
+            // temporary boundary is present. The new tip is two ahead of HEAD^.
+            let mut child = gix::objs::Commit::try_from(head.decode().unwrap()).unwrap();
+            let grandparent = child.parents[0];
+            child.parents[0] = head.id;
+            let tip = repo.write_object(child).unwrap().detach();
+            std::fs::write(&shallow, format!("{tip}\n")).unwrap();
+            let one = super::count_missing(&repo, &root, grandparent, &HashSet::from([tip])).unwrap();
+            assert_eq!(one[&tip], (2, 0));
             std::fs::remove_file(shallow).unwrap();
             git(&root, &["commit", "-q", "--allow-empty", "-m", "new base"]);
             assert_eq!(super::branches(&root, "main"), Some(as_git().1));
