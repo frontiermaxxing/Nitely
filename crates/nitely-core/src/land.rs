@@ -807,16 +807,10 @@ pub(crate) fn record_landed_tip(root: &Path, to: &str) -> Option<String> {
     })
 }
 
-/// The commits in `tip` (the local integration branch `base`'s, as read once) that neither origin
-/// nor Nitely's lands put there, as `<sha> <subject>`: a commit made in the main checkout by mistake
-/// (an agent whose `cd` failed), which a land would publish and a goal branch would merge
-/// (NIT-762). A repo with no origin keeps its integration branch only here: its local tip is the
-/// truth and none is stray. One whose origin has not got the branch, and with no land recorded,
-/// cannot tell and refuses until the person pushes it once.
-pub(crate) fn stray_commits(root: &Path, base: &str, tip: &str) -> Result<Vec<String>> {
-    if !playbook::has_origin(root) {
-        return Ok(vec![]);
-    }
+/// The refs that say what of the integration branch `base` is explained: origin's and the one
+/// Nitely's lands record (`landed_ref`), fetched from origin when neither is here. Refused when
+/// none can be had. For a repo with an origin only.
+pub(crate) fn trusted_refs(root: &Path, base: &str) -> Result<Vec<String>> {
     let remote = format!("refs/remotes/origin/{base}");
     let known = |root: &Path| -> Vec<String> {
         [remote.clone(), landed_ref(base)].into_iter().filter(|r| git(root, &["rev-parse", "--verify", "--quiet", r]).is_ok()).collect()
@@ -839,6 +833,20 @@ pub(crate) fn stray_commits(root: &Path, base: &str, tip: &str) -> Result<Vec<St
             }
         }
     }
+    Ok(trusted)
+}
+
+/// The commits in `tip` (the local integration branch `base`'s, as read once) that neither origin
+/// nor Nitely's lands put there, as `<sha> <subject>`: a commit made in the main checkout by mistake
+/// (an agent whose `cd` failed), which a land would publish and a goal branch would merge
+/// (NIT-762). A repo with no origin keeps its integration branch only here: its local tip is the
+/// truth and none is stray. One whose origin has not got the branch, and with no land recorded,
+/// cannot tell and refuses until the person pushes it once.
+pub(crate) fn stray_commits(root: &Path, base: &str, tip: &str) -> Result<Vec<String>> {
+    if !playbook::has_origin(root) {
+        return Ok(vec![]);
+    }
+    let trusted = trusted_refs(root, base)?;
     let mut args = vec!["log", "--format=%h %s", tip, "--not"];
     args.extend(trusted.iter().map(String::as_str));
     Ok(git(root, &args)?.lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect())
@@ -864,6 +872,30 @@ pub(crate) fn refuse_stray(root: &Path, base: &str) -> Result<String> {
         if n == 1 { "it belongs" } else { "they belong" },
         if n == 1 { "it" } else { "them" },
     );
+}
+
+/// The integration branch `base`'s tip to build a land of `keys` on: in a Tracking project, as it
+/// is, since agents there commit to it directly (NIT-789); elsewhere `refuse_stray`'s.
+pub(crate) fn integration_tip(db: &Db, root: &Path, base: &str, keys: &[&str]) -> Result<String> {
+    let mut tracking = !keys.is_empty();
+    for key in keys {
+        tracking &= crate::project_modes::tracking_issue(db, key)?;
+    }
+    if !tracking {
+        return refuse_stray(root, base);
+    }
+    // Commits made in place are this project's way of working, but a land publishes them, so what
+    // they change that the person approves (or a blocked path) is not published by an unrelated
+    // land: it waits until the person has decided on it (NIT-789 review).
+    let tip = rev(root, base)?;
+    let needs = crate::landed_elsewhere::unpublished_needs(db, root, base, &tip, keys[0])?;
+    if !needs.is_empty() {
+        bail!(
+            "{base} has commits made in place, not yet published, that need the person ({}): a land would publish them without their approval. Nitely publishes nothing until they decide: keep them (they approve, then push {base}) or revert them",
+            needs.join("; ")
+        );
+    }
+    Ok(tip)
 }
 
 /// How long a fast-forward of the main checkout may take, for telling its lock from a later one.
@@ -1160,7 +1192,8 @@ fn run(db: &mut Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, a
         }
         // Never rebase onto, or push, a commit nobody landed (NIT-762): what lands is built on
         // the commit checked, and the land stops if main is anywhere else at the end.
-        checked = Some(refuse_stray(root, &base)?);
+        // In a Tracking project agents commit to it directly, and those are no strays (NIT-789).
+        checked = Some(integration_tip(db, root, &base, &[key])?);
     }
     // A goal's checkpoint holds the shared goal branch, merges of main included: main is merged
     // into it, never rebased under it.
@@ -1213,8 +1246,9 @@ fn run(db: &mut Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, a
                 }
                 bail!(
                     "the rebase of {branch} onto {base} stopped on conflicts in {}; it is left in progress in {wt}. \
-                     Resolve each file, git add it, git rebase --continue, then land again (a resolution that only combines the two sides keeps the review; anything more is reviewed at the land)",
-                    report.conflicts.join(", ")
+                     Resolve each file, git add it, git rebase --continue, then land again{}",
+                    report.conflicts.join(", "),
+                    if crate::project_modes::tracking_issue(db, key)? { "" } else { " (a resolution that only combines the two sides keeps the review; anything more is reviewed at the land)" }
                 );
             }
         }

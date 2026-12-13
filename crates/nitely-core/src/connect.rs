@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Config, RepoConfig};
 use crate::db::Db;
-use crate::instructions::{SETUP_DESCRIPTION, SETUP_GUIDE, WORKFLOW};
+use crate::instructions::{SETUP_DESCRIPTION, SETUP_GUIDE};
 use crate::playbook::{git, Playbook, PLAYBOOK_PATH};
 
 const BLOCK_START: &str = "<!-- nitely:start -->";
@@ -734,7 +734,8 @@ fn codex_plan(nitely: &str, repoint: bool) -> Result<AgentPlan> {
     let agents_md = dir.join("AGENTS.md");
     let existing = std::fs::read_to_string(&agents_md).unwrap_or_default();
     let block = format!(
-        "{BLOCK_START}\n## Repos connected to Nitely\n\nWhen the `nitely` MCP tools are available, the repo is tracked by Nitely:\n\n{WORKFLOW}\n{BLOCK_END}"
+        "{BLOCK_START}\n## Repos connected to Nitely\n\nWhen the `nitely` MCP tools are available, the repo is tracked by Nitely:\n\n{}\n{BLOCK_END}",
+        crate::instructions::skill_text()
     );
     changes.push(Change::file(&agents_md, "the Nitely workflow in Codex's global instructions", with_block(&existing, &block)));
     Ok(AgentPlan { agent: "Codex".into(), found, changes, error: None })
@@ -927,6 +928,7 @@ fn which(program: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instructions::WORKFLOW;
 
     /// A folder is made a repo only where that is safe: not inside another repo, not a drive root,
     /// not the home folder (NIT-652). Making one leaves it on main with nothing committed.

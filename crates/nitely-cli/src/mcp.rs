@@ -1464,8 +1464,10 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 let job = nitely_core::submit_job::wait(&db, job.id, wait_cap())?;
                 job_json(&db, &job, &actor, detail(args))?
             } else if !job.finished() {
+                // A Tracking project checks nothing: its job only lands the change (NIT-789).
+                let runs = if nitely_core::project_modes::tracking_issue(&db, &job.issue)? { "it lands in the background" } else { "the gate and the review run in the background" };
                 json!(format!(
-                    "Handed in as submit job {}: the gate and the review run in the background. Pick up other work (next_task) or stop; the result comes as a notice on your next nitely call, or from submit_status with job {} and wait_seconds {}.",
+                    "Handed in as submit job {}: {runs}. Pick up other work (next_task) or stop; the result comes as a notice on your next nitely call, or from submit_status with job {} and wait_seconds {}.",
                     job.id,
                     job.id,
                     wait_cap().as_secs()
@@ -2060,7 +2062,7 @@ fn first_chars(s: &str, max: usize) -> String {
 /// `detail` gives the full record.
 fn brief(result: &Value) -> Value {
     let mut out = serde_json::Map::new();
-    for key in ["issue", "state", "landed", "head", "pushed", "pr_url", "pr_error", "error", "conflicts", "warnings", "unblocked", "next"] {
+    for key in ["issue", "state", "landed", "base", "head", "pushed", "pr_url", "pr_error", "error", "conflicts", "warnings", "unblocked", "next"] {
         match result.get(key) {
             None | Some(Value::Null) => {}
             Some(Value::Array(a)) if a.is_empty() => {}

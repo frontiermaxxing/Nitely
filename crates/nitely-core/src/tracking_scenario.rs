@@ -140,3 +140,83 @@ fn a_tracking_project_lands_markdown_with_no_lane_run_and_no_review() {
     drop(db);
     std::fs::remove_dir_all(base).ok();
 }
+
+/// Tracking's default flow (NIT-789): an agent commits in place, on the integration branch, with
+/// the issue's key in the subject, and closes the issue. Nitely records the commit as where it
+/// landed, a later land is not refused for it, and a commit in place to a path the person approves
+/// cannot close its issue.
+#[test]
+fn a_tracking_agent_commits_in_place_and_the_issue_records_where_it_landed() {
+    let base = crate::test_repo::copy("tracking-in-place", |base| {
+        crate::test_repo::init(&base.join("repo"), &[(PLAYBOOK_PATH, PLAYBOOK), ("notes/plan.md", "# Plan\n")]);
+        crate::test_repo::add_remote(&base.join("repo"), &base.join("remote.git"));
+    });
+    let (repo, remote) = (base.join("repo"), base.join("remote.git"));
+    let mut db = Db::open(&base.join("t.db")).unwrap();
+    db.create_project("RES", "Research").unwrap();
+    let agent = Actor::Agent("claude:test".into());
+    let config = crate::Config::default();
+    db.set_project_review_mode("RES", Mode::Tracking, Options::default(), 0, &Actor::Human).unwrap();
+
+    // The agent claims RES-1, commits in the checkout it is in, and does not push.
+    let a = issue(&mut db, "Survey of sources");
+    db.move_issue(&a.key, "In Progress", None, None, &agent).unwrap();
+    commit(&repo, &[("notes/survey.md", "# Survey\n")], &format!("Survey of sources ({})", a.key));
+    let committed = g(&repo, &["rev-parse", "HEAD"]);
+    let said = crate::landed_elsewhere::record(&mut db, &repo, &a.key, Some(&committed), &agent).unwrap().expect("recorded");
+    assert!(said.contains(&committed), "{said}");
+    db.move_issue(&a.key, "Done", Some(&committed), None, &agent).unwrap();
+    assert!(db.timeline(&a.key).unwrap().iter().any(|e| e.kind == "landed" && e.summary.as_deref().is_some_and(|s| s.ends_with(&committed))));
+    assert_eq!(g(&remote, &["rev-parse", "main"]), committed, "closing it published it, checked");
+
+    // Another agent hands in through a worktree: the land builds on main as it is, RES-1 included.
+    let b = issue(&mut db, "Literature notes");
+    let started = playbook::start_task_light(&db, &repo, &b, "codex", &agent).unwrap();
+    commit(std::path::Path::new(&started.worktree), &[("notes/literature.md", "# Literature\n")], &format!("Literature ({})", b.key));
+    let out = submit(&mut db, &config, &started.worktree, &agent);
+    assert_eq!(db.issue(&b.key).unwrap().unwrap().state, "Done", "not refused for the commit made in place: {}", out.next);
+    assert!(!out.next.to_lowercase().contains("review") && !out.next.to_lowercase().contains(" gate"), "{}", out.next);
+    assert_eq!(g(&remote, &["show", "main:notes/literature.md"]), "# Literature", "landed and published");
+    assert_eq!((lane_runs(&db), review_events(&db)), (0, vec![]));
+
+    // A commit in place to a path the person approves cannot wait for them: Done is refused.
+    let c = issue(&mut db, "Budget estimate");
+    // A name git quotes when it lists paths, so the rules must see the path itself.
+    commit(&repo, &[("budget/caf\u{e9}.md", "# Estimate\n")], &format!("Estimate ({})", c.key));
+    let refused = crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("on main"), &agent).unwrap_err().to_string();
+    assert!(refused.contains("the person approves") && refused.contains("ask") && refused.contains("submit"), "{refused}");
+    assert_ne!(db.issue(&c.key).unwrap().unwrap().state, "Done");
+    // Nor does an unrelated land publish it while it waits for the person.
+    let d = issue(&mut db, "Methods section");
+    let started = playbook::start_task_light(&db, &repo, &d, "codex", &agent).unwrap();
+    commit(std::path::Path::new(&started.worktree), &[("notes/methods.md", "# Methods
+")], &format!("Methods ({})", d.key));
+    let held = submit(&mut db, &config, &started.worktree, &agent);
+    assert_ne!(db.issue(&d.key).unwrap().unwrap().state, "Done", "{}", held.next);
+    assert!(g(&remote, &["log", "--format=%s", "main"]).lines().all(|s| !s.contains(&c.key)), "the budget commit is not published");
+    // Reverting it and then reverting that revert puts it back: still refused.
+    g(&repo, &["revert", "--no-edit", "HEAD"]);
+    g(&repo, &["revert", "--no-edit", "HEAD"]);
+    assert!(crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("on main"), &agent).is_err(), "the estimate is back");
+    // The person says revert it: the revert, with the key, lets the issue close and the land go on.
+    g(&repo, &["revert", "--no-edit", "HEAD"]);
+    crate::landed_elsewhere::record(&mut db, &repo, &c.key, Some("reverted"), &agent).unwrap();
+    db.move_issue(&c.key, "Done", Some("reverted on the person's answer"), None, &agent).unwrap();
+    let landed = crate::land::land(&mut db, &config, &crate::land::LandOptions { dir: &repo.to_string_lossy(), issue_key: &d.key, push: true, keep: false, break_lock: false }, &agent).unwrap();
+    assert!(landed.landed, "{landed:?}");
+
+    // Reopened and changed again in place: the new commit is what it landed at.
+    db.move_issue(&a.key, "In Progress", None, None, &Actor::Human).unwrap();
+    commit(&repo, &[("notes/survey.md", "# Survey
+
+One more source.
+")], &format!("Survey: one more source ({})", a.key));
+    let again = g(&repo, &["rev-parse", "HEAD"]);
+    let said = crate::landed_elsewhere::record(&mut db, &repo, &a.key, Some(&again), &agent).unwrap().expect("recorded again");
+    assert!(said.ends_with(&again) && said.contains(" on main at "), "{said}");
+
+    // A key is matched as itself, not as the start of a longer one.
+    assert!(crate::landed_elsewhere::names_key("Survey (res-1)", "RES-1") && !crate::landed_elsewhere::names_key("Survey (RES-12)", "RES-1"));
+    drop(db);
+    std::fs::remove_dir_all(base).ok();
+}

@@ -1890,11 +1890,16 @@ fn run(cmd: Cmd) -> Result<()> {
                 if job.finished() {
                     eprintln!("{}", job.outcome());
                 } else {
-                    eprintln!("handed in as job {}: the gate and review run in the background. `nitely submit-status {}` shows the result (--wait to wait for it).", job.id, job.id);
+                    let runs = if nitely_core::project_modes::tracking_issue(&db, &job.issue)? { "it lands in the background" } else { "the gate and review run in the background" };
+                    eprintln!("handed in as job {}: {runs}. `nitely submit-status {}` shows the result (--wait to wait for it).", job.id, job.id);
                 }
                 return Ok(());
             }
-            eprintln!("running the gate, then the review (this takes minutes)…");
+            if opts.issue_key.is_some_and(|k| nitely_core::project_modes::tracking_issue(&db, k).unwrap_or(false)) {
+                eprintln!("landing it…");
+            } else {
+                eprintln!("running the gate, then the review (this takes minutes)…");
+            }
             // As a job run here, so it is on record while it runs and after, as a background one is
             // (closing an issue reads both: landed_elsewhere.rs).
             let job = nitely_core::submit_job::enqueue(&db, &opts, &me)?;
