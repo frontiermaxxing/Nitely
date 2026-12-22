@@ -18,6 +18,7 @@ submit, land, queue, gate, verification and backstop decision calls it.
 | Layer | Where | Who writes it |
 |---|---|---|
 | Project review mode | DB `project_review_mode` (mode, overrides JSON, revision) | the person, in Settings > Review mode |
+| Where changes go | DB `project_publication` (local_only, revision) | the person, in project settings (`publication.rs`) |
 | Legacy YOLO switch | DB `project_yolo` (enabled, revision) | written again on every mode save (`project_modes.rs:93`) |
 | Playbook | `.nitely/playbook.toml`, read from the integration commit; also a stored copy and lane-lent copies (`playbook.rs:559`) | agents propose, the person approves |
 | Defaults in code | struct defaults, app `RuleDefaults` (`rules.rs:60`) | nobody: they apply whenever a key is missing |

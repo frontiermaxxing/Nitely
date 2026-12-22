@@ -70,6 +70,7 @@ pub mod proposals;
 pub mod projects;
 pub mod project_yolo;
 pub mod project_modes;
+pub mod publication;
 pub mod relay;
 pub mod remote;
 pub mod shared_cause;

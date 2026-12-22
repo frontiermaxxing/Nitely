@@ -1360,7 +1360,7 @@ pub struct RepoFacts {
     pub target: Option<crate::proposals::Target>,
 }
 
-pub fn repo_facts(config: &crate::Config, root: &Path) -> Result<RepoFacts> {
+pub fn repo_facts(db: &crate::Db, config: &crate::Config, root: &Path) -> Result<RepoFacts> {
     let pb = crate::playbook::Playbook::load_with(root, config)?;
     let gate: Vec<String> = pb
         .gate
@@ -1386,7 +1386,7 @@ pub fn repo_facts(config: &crate::Config, root: &Path) -> Result<RepoFacts> {
         // CI that can run ci_commands: reachable, with the playbook's suite workflow, which takes
         // Nitely's dispatch inputs (an ordinary ci.yml does not).
         has_ci: matches!(
-            crate::executor::ci_state(root, &project),
+            crate::executor::ci_state_for(db, root, &project),
             crate::executor::CiState::Ready(_)
         ) && std::fs::read_to_string(
             root.join(".github").join("workflows").join(

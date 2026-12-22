@@ -110,6 +110,8 @@ struct Where {
     pb: nitely_core::playbook::Playbook,
     tests: Vec<String>,
     ci: nitely_core::executor::CiState,
+    /// The project keeps its changes on this computer: it measures here, whatever CI it has.
+    keeps_local: bool,
     /// The playbook has a suite workflow to dispatch to (`[lanes] ci_commands`).
     workflow: bool,
 }
@@ -118,6 +120,9 @@ impl Where {
     /// CI's state for `plan_measure`: a GitHub repo with no workflow files has no CI to measure in.
     fn ci_fact(&self) -> test_sweep::CiFact<'_> {
         use nitely_core::executor::CiState;
+        if self.keeps_local {
+            return test_sweep::CiFact::Absent(nitely_core::publication::WHY);
+        }
         let workflows = std::fs::read_dir(self.root.join(".github").join("workflows"))
             .into_iter()
             .flatten()
@@ -170,7 +175,9 @@ impl Where {
             .chain(pb.gate.steps.iter().map(|s| s.run.clone()))
             .collect();
         let tests = test_sweep::test_commands(&gate);
-        let ci = executor::ci_state(&root, &project);
+        let db = nitely_core::Db::open_default()?;
+        let keeps_local = nitely_core::publication::keeps_local(&db, &root, Some(&project))?;
+        let ci = executor::ci_state_for(&db, &root, &project);
         let workflow = pb.lanes.as_ref().is_some_and(|l| !l.ci_commands.is_empty());
         Ok(Where {
             root,
@@ -178,6 +185,7 @@ impl Where {
             pb,
             tests,
             ci,
+            keeps_local,
             workflow,
         })
     }
@@ -488,7 +496,7 @@ pub fn run(command: Command) -> Result<()> {
             // The project's own repo, as the MCP tool resolves it, not just the one here.
             let root = nitely_core::playbook::repo_for_issue(&config, Some(&project), &cwd)?;
             let classes = test_sweep::read_classes(&classes)?;
-            let repo = test_sweep::repo_facts(&config, &root)?;
+            let repo = test_sweep::repo_facts(&db, &config, &root)?;
             let record = db.catches_by_test(&project)?;
             let facts = test_sweep::OptimizeFacts {
                 slow_seconds: slow,

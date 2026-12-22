@@ -1,7 +1,7 @@
 import { MODE_LABEL, type ReviewMode } from "../reviewModes";
 
 /** Where a value comes from (lands_pipeline.rs `Source`). */
-export type PipelineSource = { kind: "preset"; mode: ReviewMode } | { kind: "custom" } | { kind: "playbook" } | { kind: "builtin" };
+export type PipelineSource = { kind: "preset"; mode: ReviewMode } | { kind: "custom" } | { kind: "playbook" } | { kind: "project" } | { kind: "builtin" };
 
 export interface PipelineFact {
   value: string;
@@ -40,6 +40,8 @@ export function sourceLabel(s: PipelineSource): string {
       return "Custom";
     case "playbook":
       return "Playbook";
+    case "project":
+      return "Project setting";
     case "builtin":
       return "Built-in";
   }

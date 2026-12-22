@@ -1,5 +1,6 @@
 import type { ModeOptions, ModePreset, PeriodicStatus, ProjectReviewMode, ReviewMode } from "../reviewModes";
 import { INHERITED_OPTIONS, optionsFor } from "../reviewModes";
+import type { ProjectPublication } from "../ProjectPublication";
 import type { PathDryRun, Pipeline, PipelineFact, PipelineSource } from "../rules/pipeline";
 
 // Mirrors project_modes::preset in nitely-core.
@@ -58,6 +59,19 @@ export function retryPeriodic(project: string, repo: string, id: number) {
   retried.add(project);
 }
 
+const publications = new Map<string, { local_only: boolean; revision: number }>();
+/** Mirrors publication::overview for one sample repo. */
+export function publication(project: string): ProjectPublication {
+  const p = publications.get(project) ?? { local_only: false, revision: 0 };
+  const says = p.local_only ? "main on this computer only; nothing is pushed to origin" : "main on this computer, then pushed to origin";
+  return { project, ...p, destinations: [{ repo: "Sample project", branch: "main", pushes: !p.local_only, says }] };
+}
+export function savePublication(project: string, local_only: boolean, revision: number): ProjectPublication {
+  if (publication(project).revision !== revision) throw new Error("the setting changed meanwhile; reload before saving");
+  publications.set(project, { local_only, revision: revision + 1 });
+  return publication(project);
+}
+
 /** Mirrors lands_pipeline::pipeline for the sample data: each value from the mode, else the sample playbook. */
 export function landsPipeline(project: string, repos: string[]): Pipeline[] {
   const mode = reviewMode(project);
@@ -93,7 +107,10 @@ export function landsPipeline(project: string, repos: string[]): Pipeline[] {
   const after: PipelineFact = b?.enabled
     ? { value: "Full suite on main", why: `Runs ${b.landings === 1 ? "after every land" : `every ${b.landings} lands or ${Math.ceil(b.delay_seconds / 60)} min`}; a failure is reverted`, tone: "agent", source: src(true, false) }
     : { value: "Nothing", why: "The full suite on main is off", tone: "off", source: src(chosen.full_backstop !== null) };
-  const suites: PipelineFact = { value: "In CI", why: "cargo test --workspace on GitHub Actions, the rest in a build lane; local when CI is down", tone: "agent", source: { kind: "playbook" } };
+  // Mirrors lands_pipeline::kept_local.
+  const local = publication(project).local_only;
+  if (local) lands.why = `${lands.why.replace("One gate and one push per change", "One gate per change")}; it stays on this computer, nothing is pushed`;
+  const suites: PipelineFact = local ? { value: "On this machine", why: "The project keeps its changes on this computer, so no suite goes to CI", tone: "agent", source: { kind: "project" } } : { value: "In CI", why: "cargo test --workspace on GitHub Actions, the rest in a build lane; local when CI is down", tone: "agent", source: { kind: "playbook" } };
   const warnings = b?.enabled ? [] : ["The full suite on main is off: nothing checks main after reduced checks land."];
   return repos.map((repo) => ({ repo, mode: mode.mode, checks, review, goals, lands, suites, after, warnings }));
 }

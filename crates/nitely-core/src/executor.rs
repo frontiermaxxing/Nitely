@@ -333,6 +333,14 @@ fn execute_with(
     transport: &mut Transport,
 ) -> Result<Option<(Run, Reply)>> {
     let executor = selection(pb);
+    // A snapshot sent to CI or to another machine leaves this computer: a local-only project's
+    // commands run in its lanes here instead (NIT-806).
+    if crate::publication::keeps_run_local(db, root, req.project, req.issue)? {
+        if let Some(key) = req.issue {
+            db.log_event(actor, Some(key), None, "executor_fallback", &format!("{executor} is not used: {}; running it here", crate::publication::WHY))?;
+        }
+        return Ok(None);
+    }
     let machine = if executor == "ci" {
         if !allowed(&settings.ci_projects, req.project) {
             bail!("CI source publication is not enabled for this project in executors.json");
@@ -1128,6 +1136,15 @@ pub enum CiState {
     Blocked(String),
 }
 
+/// `ci_state` under the project's policy: a local-only project has no CI to measure in.
+pub fn ci_state_for(db: &Db, root: &Path, project: &str) -> CiState {
+    match crate::publication::keeps_local(db, root, Some(project)) {
+        Ok(false) => ci_state(root, project),
+        Ok(true) => CiState::Absent(crate::publication::WHY.into()),
+        Err(e) => CiState::Blocked(format!("{e:#}")),
+    }
+}
+
 pub fn ci_state(root: &Path, project: &str) -> CiState {
     if cfg!(test) {
         return CiState::Absent("tests never reach CI".into());
@@ -1251,6 +1268,9 @@ fn dispatch_with(settings: &Settings, db: &Db, root: &Path, pb: &Playbook, req: 
     } else {
         req.project.to_string()
     };
+    if crate::publication::keeps_run_local(db, root, &project, req.issue)? {
+        return unavailable(crate::publication::WHY.into());
+    }
     let slug = match ci_reachable(settings, root, &project) {
         Ok(slug) => slug,
         Err(why) => return unavailable(why),
@@ -1614,6 +1634,12 @@ mod tests {
         assert!(execute_with(&db, &source, &pb, &req, &steps, &Actor::Agent("claude:test".into()), &mut |_| {}, &settings, &mut wrong).is_err());
         let last = db.conn.query_row("SELECT state FROM lane_run ORDER BY id DESC LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap();
         assert_eq!(last, "lane_error");
+        // A local-only project sends the machine nothing: the caller runs it in a lane here (NIT-806).
+        let mut db = db;
+        db.create_project("APP", "Example").unwrap();
+        crate::publication::set_for_test(&mut db, "APP", true);
+        let mut never = |_: &Machine, _: &[u8], _: Duration| -> Result<Vec<u8>> { panic!("sent to another machine") };
+        assert!(execute_with(&db, &source, &pb, &req, &steps, &Actor::Agent("claude:test".into()), &mut |_| {}, &settings, &mut never).unwrap().is_none());
     }
 
     #[test]
@@ -1903,6 +1929,22 @@ mod tests {
         assert!(matches!(dispatch_with(&local, &db, &dir.0, &pb, &req, &actor).unwrap(), Dispatch::Unavailable(_)));
         // Without the opt-out, a folder that is no GitHub checkout is unavailable too.
         assert!(matches!(dispatch_with(&Settings::default(), &db, &dir.0, &pb, &req, &actor).unwrap(), Dispatch::Unavailable(_)));
+        // Nor does a local-only project's suite go anywhere, on a machine that sends it (NIT-806).
+        let mut db = db;
+        db.create_project("APP", "Example").unwrap();
+        crate::publication::set_for_test(&mut db, "APP", true);
+        let sends = Settings { ci_projects: vec!["APP".into()], ..Default::default() };
+        let Dispatch::Unavailable(why) = dispatch_with(&sends, &db, &dir.0, &pb, &req, &actor).unwrap() else { panic!("dispatched") };
+        assert!(why.contains(crate::publication::WHY), "{why}");
+        // Nor when only the issue's own project is the local one.
+        crate::publication::set_for_test(&mut db, "APP", false);
+        db.create_project("WEB", "Another").unwrap();
+        crate::publication::set_for_test(&mut db, "WEB", true);
+        let new = crate::NewIssue { project: "WEB".into(), title: "Footer".into(), kind: "feature".into(), body: "b".into(), evidence: "e".into(), source: "human".into(), ..Default::default() };
+        let key = db.create_issue(&new, &actor).unwrap().key;
+        let req = SuiteRequest { issue: Some(&key), ..req };
+        let Dispatch::Unavailable(why) = dispatch_with(&sends, &db, &dir.0, &pb, &req, &actor).unwrap() else { panic!("dispatched") };
+        assert!(why.contains(crate::publication::WHY), "{why}");
         assert_eq!(db.conn.query_row("SELECT COUNT(*) FROM lane_run", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 

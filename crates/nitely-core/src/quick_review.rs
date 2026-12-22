@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(issue.key, "APP-1");
         let started = crate::quick::start(&db, &repo, &issue, "claude", &actor).unwrap();
         std::fs::write(Path::new(&started.worktree).join("scripts/build.txt"), "one\ntwo\n").unwrap();
-        assert!(crate::quick::land(&mut db, &Config::default(), &started.worktree, None, &actor).unwrap().landed);
+        assert!(crate::quick::land(&mut db, &Config::default(), &started.worktree, None, false, &actor).unwrap().landed);
         assert_eq!(waiting(&db, "APP", &repo).unwrap().len(), 1, "it waits for its review after landing");
 
         let reviewed = review(&mut db, &repo, "APP", "main").unwrap().unwrap();

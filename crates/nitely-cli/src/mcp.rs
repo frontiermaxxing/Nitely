@@ -525,7 +525,8 @@ fn tools() -> Value {
             "description": "Commit what is in the quick_start worktree and land it when the change is small (by default at most 30 changed lines in at most 2 files, off protected and human paths): its own checks, then the land queue, with no pull request and no review before landing; quick changes are reviewed after landing, together. The issue moves to Done and the worktree goes. A change that is not small is refused with why: submit it from the same worktree as usual.",
             "inputSchema": { "type": "object", "properties": {
                 "worktree": { "type": "string", "description": "The worktree quick_start returned; defaults to the one you are in." },
-                "message": { "type": "string", "description": "The commit message; defaults to the issue's title and key." }
+                "message": { "type": "string", "description": "The commit message; defaults to the issue's title and key." },
+                "local_only": { "type": "boolean", "description": "Land on this computer only: nothing is pushed. A project set to local only always does." }
             } }
         },
         {
@@ -571,6 +572,7 @@ fn tools() -> Value {
                 "solution_title": { "type": "string", "description": "Concrete implementation/outcome title for this revision. Supply with solution_summary." },
                 "solution_summary": { "type": "string", "description": "What changed in this revision, in your words. Shown to the person approving it; never copy the original problem statement as the solution." },
                 "reviewer_note": { "type": "string", "description": "For the reviewer: what this change deliberately leaves out and why, scope split with other issues, decisions already made, answers to findings you dispute. Read as your claims to check against the code; it never lowers a finding the code confirms. Without it the reviewer gets solution_summary." },
+                "local_only": { "type": "boolean", "description": "Keep it on this computer: no push and no pull request, and the land that follows, now or after an approval, pushes nothing. A project set to local only (get_project's publication) always does; false does not override it." },
                 "wait": { "type": "boolean", "description": "Wait for the gate and review (up to 10 minutes) and return the result; past that, the job goes on and submit_status gives its result." },
                 "detail": { "type": "boolean", "description": "With wait: the full record (gate output of every step, verification, solution) instead of the short result." }
             } }
@@ -592,6 +594,7 @@ fn tools() -> Value {
                 "key": { "type": "string" },
                 "break_lock": { "type": "boolean", "description": "Take over the land lock even though the process that took it still runs (a land that hangs, or another program with its old number)." },
                 "detail": { "type": "boolean", "description": "The full record, with every gate step's output, instead of the short result." },
+                "local_only": { "type": "boolean", "description": "Land on this computer only: nothing is pushed. A project set to local only (get_project's publication) always does; false does not override it." },
                 "after": { "type": "array", "items": { "type": "string" }, "description": "Issues to wait for: the land returns at once, waits in a job of its own until every one is Done, then rebases, gates and lands by itself, and you hear how on your next nitely call. Left out, it waits for the issue's own open blockers, if any; [] lands now." }
             } }
         },
@@ -1477,7 +1480,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             let dir = task_dir(&config, &db, args, &server.cwd)?;
             nitely_core::install::check_current(&config, &dir, env!("NITELY_COMMIT"))?;
             if detached.is_some() {
-                json!(nitely_core::quick::land(&mut db, &config, &dir, str_arg(args, "message"), &actor)?)
+                json!(nitely_core::quick::land(&mut db, &config, &dir, str_arg(args, "message"), local_only(args), &actor)?)
             } else {
                 run_apart(server, session, params, |log, _| {
                     Ok(json!({ "still_running": true, "log": log.to_string_lossy(), "next": format!("The quick land is still running after {}s, in a process of its own that goes on without this call. get_issue shows when it landed or why it stopped.", wait_cap().as_secs()) }))
@@ -1571,7 +1574,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             };
             nitely_core::install::check_current(&config, &dir, env!("NITELY_COMMIT"))?;
             let solution = nitely_core::submit::SolutionSummary::from_fields(str_arg(args, "solution_title"), str_arg(args, "solution_summary"))?;
-            let opts = nitely_core::submit::SubmitOptions { dir: &dir, issue_key: str_arg(args, "key"), skip_review: false, local_only: false, batch: false, solution: solution.as_ref(), solution_commit: None, solution_patch_id: None };
+            let opts = nitely_core::submit::SubmitOptions { dir: &dir, issue_key: str_arg(args, "key"), skip_review: false, local_only: local_only(args), batch: false, solution: solution.as_ref(), solution_commit: None, solution_patch_id: None };
             let runner = nitely_core::submit_job::DetachedProcess { nitely: std::env::current_exe()? };
             nitely_core::submit_job::brief_before(&db, &opts, str_arg(args, "reviewer_note"), &actor)?;
             let job = nitely_core::submit_job::submit_async(&mut db, &config, &opts, &actor, &runner)?;
@@ -1581,8 +1584,9 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 let job = nitely_core::submit_job::wait(&db, job.id, wait_cap())?;
                 job_json(&db, &job, &actor, detail(args))?
             } else if !job.finished() {
+                let to = nitely_core::publication::submit_destination(&db, &opts).map(|to| format!(" It lands into {to}.")).unwrap_or_default();
                 json!(format!(
-                    "Handed in as submit job {}: the gate and the review run in the background. Pick up other work (next_task), or end your turn: on Claude Code, Nitely wakes you when it ends. Where nothing wakes you, make one submit_status call with job {} and wait_seconds {} at a time, never short polls; the result also comes as a notice on your next nitely call.",
+                    "Handed in as submit job {}: the gate and the review run in the background.{to} Pick up other work (next_task), or end your turn: on Claude Code, Nitely wakes you when it ends. Where nothing wakes you, make one submit_status call with job {} and wait_seconds {} at a time, never short polls; the result also comes as a notice on your next nitely call.",
                     job.id,
                     job.id,
                     wait_cap().as_secs()
@@ -1618,14 +1622,15 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 }
             };
             if !after.is_empty() {
-                let job = nitely_core::land_job::enqueue(&db, key, &after, &server.cwd, &actor)?;
+                let job = nitely_core::land_job::enqueue(&db, key, &after, &server.cwd, local_only(args), &actor)?;
                 let log = paths::data_dir().join("jobs").join(format!("land-{}.log", job.id));
                 let pid = nitely_core::submit_job::spawn_nitely(&std::env::current_exe()?, &["land-job".into(), job.id.to_string()], &root, &log)?;
                 nitely_core::land_job::set_pid(&db, job.id, pid)?;
                 let job = db.land_job(job.id)?.context("the land job's record went missing")?;
+                let to = nitely_core::publication::destination_of(&db, &root, key, job.local_only)?;
                 let mut out = json!(job);
                 out["next"] = json!(format!(
-                    "Handed in: it lands by itself once {} {} landed, as a land of yours, and the outcome comes as a notice on your next nitely call. Pick up other work or stop.",
+                    "Handed in: it lands by itself into {to}, once {} {} landed, as a land of yours, and the outcome comes as a notice on your next nitely call. Pick up other work or stop.",
                     after.join(", "),
                     if after.len() == 1 { "has" } else { "have" }
                 ));
@@ -1633,7 +1638,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 out
             } else if detached.is_some() {
                 let break_lock = args.get("break_lock").and_then(Value::as_bool).unwrap_or(false);
-                let opts = nitely_core::land::LandOptions { dir: &server.cwd, issue_key: key, push: true, keep: false, break_lock };
+                let opts = nitely_core::land::LandOptions { dir: &server.cwd, issue_key: key, push: !local_only(args), keep: false, break_lock };
                 let landed = json!(nitely_core::land::land(&mut db, &config, &opts, &actor)?);
                 if detail(args) { landed } else { brief(&landed) }
             } else {
@@ -1705,7 +1710,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             let here = std::path::Path::new(&server.cwd);
             let report = test_sweep::Report::read(&here.join(req(args, "report")?))?;
             let classes = test_sweep::read_classes(&here.join(req(args, "classes")?))?;
-            let repo = test_sweep::repo_facts(&config, &root)?;
+            let repo = test_sweep::repo_facts(&db, &config, &root)?;
             let record = db.catches_by_test(&project)?;
             let facts = test_sweep::OptimizeFacts {
                 slow_seconds: args.get("slow").and_then(Value::as_f64).unwrap_or(2.0),
@@ -1797,6 +1802,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 });
             }
             out["review_mode"] = json!(mode);
+            out["publication"] = json!(nitely_core::publication::overview(&db, &config, &project)?);
             out
         }
         "set_project_brief" => {
@@ -2292,6 +2298,12 @@ fn first_chars(s: &str, max: usize) -> String {
     format!("{}… (`detail` gives it in full)", s.chars().take(max).collect::<String>())
 }
 
+/// Whether the call asks to keep the change on this computer. It only narrows: the project's
+/// own setting holds whatever a call says.
+fn local_only(args: &Value) -> bool {
+    args.get("local_only").and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// A submit's or a land's result as the agent acts on it (NIT-697): its state, the review's
 /// verdict and every finding in full, `next`, and of the gate only whether it passed, or the step
 /// that failed with the end of its output. A land inside a submit gets the same, without the
@@ -2299,7 +2311,7 @@ fn first_chars(s: &str, max: usize) -> String {
 /// `detail` gives the full record.
 fn brief(result: &Value) -> Value {
     let mut out = serde_json::Map::new();
-    for key in ["issue", "state", "landed", "head", "pushed", "pr_url", "pr_error", "error", "conflicts", "warnings", "unblocked", "next"] {
+    for key in ["issue", "state", "landed", "head", "pushed", "destination", "pr_url", "pr_error", "error", "conflicts", "warnings", "unblocked", "next"] {
         match result.get(key) {
             None | Some(Value::Null) => {}
             Some(Value::Array(a)) if a.is_empty() => {}

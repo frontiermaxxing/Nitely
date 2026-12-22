@@ -435,6 +435,10 @@ pub fn enqueue(db: &Db, opts: &SubmitOptions, actor: &Actor) -> Result<Job> {
         let pb = crate::playbook::Playbook::load(Path::new(&root))?;
         Some(crate::submit::patch_id_range(&worktree, &crate::playbook::diff_base(&worktree, pb.integration_branch()), &head)?)
     } else { None };
+    // A job handed in while the project is local-only stays local, whatever the project is by the
+    // time it runs.
+    let root = crate::git::main_root(opts.dir).context("the submit has no repository")?;
+    let local_only = opts.local_only || crate::publication::keeps_local(db, Path::new(&root), issue.project.as_deref())?;
     let current_solution = opts.solution.filter(|_| opts.solution_commit.is_none_or(|c| c == head)
         && opts.solution_patch_id.is_none_or(|p| solution_patch.as_deref() == Some(p)));
     let wt = worktree.to_string_lossy().into_owned();
@@ -445,7 +449,7 @@ pub fn enqueue(db: &Db, opts: &SubmitOptions, actor: &Actor) -> Result<Job> {
     db.conn.execute(
         "INSERT INTO submit_job (issue_key, worktree, branch, head, requested_by, skip_review, local_only, state, queued_at, solution, solution_patch_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?9, ?10)",
-        params![issue.key, wt, branch, head, actor.id(), opts.skip_review, opts.local_only, now(), current_solution.map(serde_json::to_string).transpose()?, solution_patch],
+        params![issue.key, wt, branch, head, actor.id(), opts.skip_review, local_only, now(), current_solution.map(serde_json::to_string).transpose()?, solution_patch],
     )?;
     let id = db.conn.last_insert_rowid();
     let short = &head[..head.len().min(7)];
