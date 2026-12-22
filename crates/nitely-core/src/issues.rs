@@ -2269,11 +2269,11 @@ impl Db {
             bail!("ask {id} is already answered");
         }
         // An agent's record never keeps the person from answering (NIT-802).
+        let ts = now();
         let reconciled = crate::reconcile::yield_to_answer(&tx, &ask, ts)?;
         if let Some(why) = ask.closed.as_ref().filter(|_| !reconciled) {
             bail!("ask {id} needs no answer any more: it {why}");
         }
-        let ts = now();
         tx.execute(
             "UPDATE ask SET answer = ?2, answered_at = ?3 WHERE id = ?1",
             params![id, answer.trim(), ts],
