@@ -14,12 +14,13 @@ In the app, choose **+ Add project** and pick a folder you already work in (for 
 - connects every agent it finds, at user level, so nothing is written into the repo:
   - Claude Code: hooks in `~/.claude/settings.json` (existing hooks kept), the `nitely` and
     `nitely-setup` skills in `~/.claude/skills`, and `claude mcp add --scope user nitely -- nitely mcp`;
-  - Codex: `[mcp_servers.nitely]` and `notify` in `~/.codex/config.toml` (comments kept), and the
-    workflow between `<!-- nitely:start -->` markers in `~/.codex/AGENTS.md`;
+  - Codex: `[mcp_servers.nitely]` and `notify` in `~/.codex/config.toml` (comments kept), and where
+    to find a project's workflow, between `<!-- nitely:start -->` markers in `~/.codex/AGENTS.md`;
   - Cursor: `~/.cursor/mcp.json` and `~/.cursor/hooks.json`.
 
 Every agent session that starts in a connected repo gets that repo's instructions (project key,
-integration branch, gate, workflow) from the session-start hook and the MCP server. Running it again
+integration branch, gate, workflow) from the session-start hook and the MCP server. A
+[Tracking](tracking.md) project gets the board's steps only. Running it again
 changes only what is out of date. The CLI does the same:
 
 ```powershell

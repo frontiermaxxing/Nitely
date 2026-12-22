@@ -344,6 +344,10 @@ pub fn nudge(config: &crate::Config, cwd: &str, line: &str) -> Option<Nudge> {
     }
     let pb = Playbook::load(Path::new(&repo.root)).ok()?;
     let command = heavy_in(&pb, line)?;
+    // In a Tracking project how to build is the project's own to say (NIT-799).
+    if repo.project.as_deref().is_some_and(crate::project_modes::tracking_project) {
+        return None;
+    }
     let message = format!(
         "Nitely: `{command}` is about to build in a light worktree ({}), which has no build output on purpose. It still runs, but this time and next, use `run` with this command instead: it builds a snapshot of this worktree in a warm build lane and returns the result, in a fraction of the time and none of the disk.",
         worktree.display()

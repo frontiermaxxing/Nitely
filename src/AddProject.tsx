@@ -163,7 +163,7 @@ export function AddProject(props: { onAdded: (projectKey: string) => void; embed
                 aria-label="Kind of project"
                 options={[
                   { value: "development", label: "Development", why: "Nitely tests and reviews each change before it lands. Start on the Fast review mode and change it in Settings." },
-                  { value: "tracking", label: "Tracking", why: "Nitely coordinates the agents and checks nothing: no tests, no review, no pull request. Each change lands as soon as it is handed in. For research, writing or anything that is not code." },
+                  { value: "tracking", label: "Tracking", why: "Nitely is the board and nothing more: no worktrees, tests, review or pull requests of its own. Agents make and land changes the way your project says. For research, writing or anything that is not code." },
                 ]}
                 value={tracking ? "tracking" : "development"}
                 onChange={(v) => setTracking(v === "tracking")}

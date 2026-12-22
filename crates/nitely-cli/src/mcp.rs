@@ -407,13 +407,13 @@ fn initialize(server: &mut Server, params: &Value) -> Value {
     for_client(&server.vendor);
     let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
     let version = if SUPPORTED_VERSIONS.contains(&requested) { requested } else { SUPPORTED_VERSIONS[0] };
-    // The repo's own instructions when Nitely watches it, else the general workflow.
+    // The repo's own instructions when Nitely watches it, else where to find a project's.
     let instructions = match &server.remote {
         Some(r) => remote_instructions(r),
         None => Config::load()
             .ok()
             .and_then(|c| nitely_core::instructions::for_dir(&c, &server.cwd))
-            .unwrap_or_else(|| nitely_core::instructions::WORKFLOW.to_string()),
+            .unwrap_or_else(|| nitely_core::instructions::ANY_PROJECT.to_string()),
     };
     json!({
         "protocolVersion": version,
@@ -437,11 +437,31 @@ only the human approves.",
     )
 }
 
+/// Tools that make a branch or worktree, check a change or land it: a managed project's flow, which
+/// a Tracking project uses only where its own instructions ask for it.
+const MANAGED: &[&str] = &["start_task", "quick_start", "quick_land", "widen", "run_gate", "run", "submit", "land", "goal_branch", "checkpoint", "request_acceptance"];
+const ONLY_WHEN_ASKED: &str = "Not part of this project's workflow: it is in Tracking mode, where Nitely is the board only. Call it only when the project's own instructions, your brief or the person ask for it. ";
+
+/// The tools as a Tracking project's agents read them (NIT-799): all there, for a project whose own
+/// instructions use Nitely's worktrees, and none that reads as the way to work.
+fn tracking_tools(mut all: Value) -> Value {
+    for tool in all.as_array_mut().into_iter().flatten() {
+        let said = tool["description"].as_str().unwrap_or_default().to_string();
+        match tool["name"].as_str().unwrap_or_default() {
+            name if MANAGED.contains(&name) => tool["description"] = json!(format!("{ONLY_WHEN_ASKED}{said}")),
+            "next_task" => tool["description"] = json!(said.replace(" and get it with a suggested branch name", "")),
+            _ => {}
+        }
+    }
+    all
+}
+
 /// The tools this session may call: all of them here, the backlog ones from another machine.
 fn tools_for(server: &Server) -> Value {
     let all = tools();
     if server.remote.is_none() {
-        return all;
+        let tracking = Config::load().is_ok_and(|c| nitely_core::instructions::tracking_dir(&c, &server.cwd));
+        return if tracking { tracking_tools(all) } else { all };
     }
     let kept: Vec<Value> = all
         .as_array()
@@ -692,7 +712,8 @@ fn tools() -> Value {
             "name": "get_project",
             "description": "The project's brief (what earlier agents learned about it: vision, state of each area, target order, open questions for the owner) and its setup marker (null until the first-run sweep has run; otherwise the commit it read). Read it before exploring the repo.",
             "inputSchema": { "type": "object", "properties": {
-                "project": { "type": "string" }
+                "project": { "type": "string" },
+                "workflow": { "type": "boolean", "description": "Also return the steps to work by in this project's current mode, when your instructions do not give them." }
             } }
         },
         {
@@ -1272,33 +1293,46 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
         "next_task" if returned.is_some() => {
             let job = returned.as_ref().unwrap();
             db.mark_submit_jobs_delivered(&[job.id])?;
+            let next = if nitely_core::project_modes::tracking_issue(&db, &job.issue)? {
+                "The submit you called came back: fix what it says in the same worktree, commit, and submit again, or finish the change the way the project's own instructions say."
+            } else {
+                "Your submit came back: fix what it says in the same worktree (start_task with this key if the worktree is gone), commit, and submit again."
+            };
             json!({
                 "issue": db.issue(&job.issue)?,
                 "returned": job.outcome(),
                 "job": job.id,
                 "worktree": job.worktree,
-                "next": "Your submit came back: fix what it says in the same worktree (start_task with this key if the worktree is gone), commit, and submit again."
+                "next": next
             })
         }
         "next_task" => {
             let project = project(&db)?;
             match nitely_core::overlap::next_task(&config, &mut db, &project, actor.id(), &[])? {
                 Some(nitely_core::overlap::Picked { issue, why }) => {
-                    let root = if server.remote.is_some() { None } else { playbook::repo_for_issue(&config, issue.project.as_deref(), &server.cwd).ok() };
-                    let branch = match root {
-                        Some(root) => Playbook::load(&root)?.branch_for(&server.vendor, &issue),
-                        None => branch_name(&server.vendor, &issue.key, &issue.title),
-                    };
-                    let next = if nitely_core::overlap::changes_no_repo_files(&issue.body) {
-                        format!("Call start_task with this key: it claims the issue and, unless a branch for it was started before, makes no branch or worktree. Then: {} If start_task did make a worktree, work there and submit as usual. Report as you go, and leave a handoff note before you stop.", nitely_core::overlap::OUTSIDE_REPO)
+                    // A Tracking project's Git is its own: no branch, no worktree, no hand-in (NIT-799).
+                    let mut out = if nitely_core::project_modes::tracking_issue(&db, &issue.key)? {
+                        json!({
+                            "issue": issue,
+                            "next": "The issue is yours. Do the work where and how the project's own instructions say, report as you go, and close it with update_issue Done and evidence. If you stop before it is done, leave a handoff note."
+                        })
                     } else {
-                        "Call start_task with this key for the branch and worktree, work there, report as you go, call submit when it is committed, and leave a handoff note before you stop.".to_string()
+                        let root = if server.remote.is_some() { None } else { playbook::repo_for_issue(&config, issue.project.as_deref(), &server.cwd).ok() };
+                        let branch = match root {
+                            Some(root) => Playbook::load(&root)?.branch_for(&server.vendor, &issue),
+                            None => branch_name(&server.vendor, &issue.key, &issue.title),
+                        };
+                        let next = if nitely_core::overlap::changes_no_repo_files(&issue.body) {
+                            format!("Call start_task with this key: it claims the issue and, unless a branch for it was started before, makes no branch or worktree. Then: {} If start_task did make a worktree, work there and submit as usual. Report as you go, and leave a handoff note before you stop.", nitely_core::overlap::OUTSIDE_REPO)
+                        } else {
+                            "Call start_task with this key for the branch and worktree, work there, report as you go, call submit when it is committed, and leave a handoff note before you stop.".to_string()
+                        };
+                        json!({
+                            "issue": issue,
+                            "branch": branch,
+                            "next": next
+                        })
                     };
-                    let mut out = json!({
-                        "issue": issue,
-                        "branch": branch,
-                        "next": next
-                    });
                     // Why this one: work in flight holds files a more urgent issue would touch.
                     if let Some(why) = why {
                         out["why"] = json!(why);
@@ -1664,7 +1698,14 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             let project = project(&db)?;
             let mut out = json!(db.project_brief(&project)?);
             out["focus"] = json!(db.project_focus(&project)?);
-            out["review_mode"] = json!(db.project_review_mode(&project)?);
+            let mode = db.project_review_mode(&project)?;
+            if args.get("workflow").and_then(Value::as_bool).unwrap_or(false) {
+                out["workflow"] = json!(match &server.remote {
+                    Some(r) => remote_instructions(r),
+                    None => nitely_core::instructions::workflow(mode.tracking()).to_string(),
+                });
+            }
+            out["review_mode"] = json!(mode);
             out
         }
         "set_project_brief" => {
@@ -1827,7 +1868,16 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 db.set_issue_goal(key, Some(goal).filter(|g| *g > 0), &actor)?;
             }
             let mut out = match str_arg(args, "state") {
-                Some(state) => json!(db.move_issue(key, state, str_arg(args, "evidence"), str_arg(args, "reason"), &actor)?),
+                Some(state) => {
+                    let mut moved = db.move_issue(key, state, str_arg(args, "evidence"), str_arg(args, "reason"), &actor)?;
+                    // A Tracking project's agent takes an issue it was given by name this way, not
+                    // with start_task, so the move is what holds it (NIT-799).
+                    if moved.state == "In Progress" && moved.claimed_by.is_none() && nitely_core::project_modes::tracking_issue(&db, &moved.key)? {
+                        db.claim_for_start(&moved.key, actor.id(), &[], false)?;
+                        moved = db.issue(&moved.key)?.with_context(|| format!("no issue {key}"))?;
+                    }
+                    json!(moved)
+                }
                 None => json!(db.issue(key)?.with_context(|| format!("no issue {key}"))?),
             };
             if let Some(note) = note {
