@@ -19,6 +19,26 @@ let decisions: PhoneDecision[] = [
   },
   {
     kind: "ask",
+    id: "ask-13",
+    since: NOW() - 700,
+    issue: { key: "SHOP-3", title: "Show prices in the visitor's currency", kind: "feature", priority: 3, state: "In Progress", track: track("working", { todo: NOW() - 9000, started: NOW() - 8000, working: NOW() - 7000 }) as never },
+    ask: {
+      id: 13, question: "Which currencies should the price page offer first?", options: ["EUR", "USD", "GBP"], asked_by: "claude:c:/code/demo-worktrees/demo-3",
+      brief: { kind: "choice", multiple: true, stake: "What visitors see from day one.", why_you: "It is a pricing promise.", effects: ["Most visitors.", "A quarter of them.", "Needs a second bank account."], recommended: ["EUR", "USD"], reason: "Both work with the account you have.", evidence: "Visits last month:\n- EUR 61%\n- USD 25%\n- GBP 6%" },
+    },
+  },
+  {
+    kind: "ask",
+    id: "ask-15",
+    since: NOW() - 650,
+    issue: { key: "SHOP-3", title: "Show prices in the visitor's currency", kind: "feature", priority: 3, state: "In Progress", track: track("working", { todo: NOW() - 9000, started: NOW() - 8000, working: NOW() - 7000 }) as never },
+    ask: {
+      id: 15, question: "May I publish the new price page?", options: ["Publish it", "Hold it"], asked_by: "claude:c:/code/demo-worktrees/demo-3",
+      brief: { kind: "permission", stake: "The page goes live for every visitor. Old links keep working.", why_you: "It is public.", recommended: ["Publish it"], reason: "Every check passed." },
+    },
+  },
+  {
+    kind: "ask",
     id: "ask-14",
     since: NOW() - 600,
     issue: { key: "DEMO-4", title: "Keep each shop's settings apart", kind: "bug", priority: 1, state: "Needs You", track: track("needs", { todo: NOW() - 30000, started: NOW() - 28000, working: NOW() - 27000, gate: NOW() - 3000, review: NOW() - 2000, needs: NOW() - 600 }) as never },

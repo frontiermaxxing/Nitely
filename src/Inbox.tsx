@@ -5,6 +5,9 @@ import { invoke, isPreview } from "./backend";
 import { PlaybookChangeDecision } from "./PlaybookChangeDecision";
 import { GoalPlanDecision } from "./GoalPlanDecision";
 import { issueKeyOf, parseInline } from "./markdown";
+import { ASK_KIND, AskAnswer, AskDetails, AskWhat, dropDraft } from "./AskDecision";
+import { askView, bringBack, isLater, laterLast, putOff, storeLater, storedLater } from "./askView";
+import { plain } from "./phone/plain";
 import {
   APPROVALS,
   askPlaces,
@@ -12,7 +15,6 @@ import {
   detailFingerprints,
   detailsToRead,
   findingsLeft,
-  firstLine,
   folderOf,
   groupApprovals,
   groupFindings,
@@ -118,7 +120,13 @@ export function Inbox(props: {
     const ids = new Set(liveIds.split(" "));
     setGone((g) => ([...g].every((id) => ids.has(id)) ? g : new Set([...g].filter((id) => ids.has(id)))));
   }, [liveIds]);
-  const groups = GROUP_ORDER.map((k) => ({ kind: k, items: listed.filter((d) => d.kind === k) })).filter((g) => g.items.length > 0);
+  // What the person put off for later goes last; it still waits, and still counts (NIT-803).
+  const [later, setLaterState] = useState(() => storedLater(now));
+  const setLater = (next: typeof later) => {
+    setLaterState(next);
+    storeLater(next);
+  };
+  const groups = GROUP_ORDER.map((k) => ({ kind: k, items: laterLast(listed, later, now).filter((d) => groupOf(d, isLater(later, d.id, now)) === k) })).filter((g) => g.items.length > 0);
   const ordered = groups.flatMap((g) => g.items);
   const places = askPlaces(ordered);
   const [picked, setPicked] = useState<string | null>(props.pick?.id ?? null);
@@ -145,6 +153,25 @@ export function Inbox(props: {
   useEffect(() => {
     if (open && open.id !== picked) setPicked(open.id);
   }, [open, picked]);
+  // Previous and next go through the decisions in the list's order, without leaving the card.
+  const at = open ? ordered.indexOf(open) : -1;
+  const flick = (by: 1 | -1) => {
+    const next = ordered[at + by];
+    if (!next) return;
+    setPicked(next.id);
+    // The card with the focus is replaced: its row takes it, without scrolling the card away.
+    requestAnimationFrame(() => {
+      if (!document.activeElement || document.activeElement === document.body) document.querySelector<HTMLElement>(`[data-decision="${CSS.escape(next.id)}"]`)?.focus({ preventScroll: true });
+    });
+  };
+  const openLater = !!open && isLater(later, open.id, now);
+  const onLater = () => {
+    if (!open) return;
+    if (openLater) return setLater(bringBack(later, open.id));
+    setLater(putOff(later, open.id, now));
+    const next = ordered.slice(at + 1).concat(ordered.slice(0, at)).find((d) => !isLater(later, d.id, now) && !resolved.has(d.id));
+    if (next) setPicked(next.id);
+  };
   const oldest = waiting.length ? Math.min(...waiting.map((d) => d.since)) : null;
 
   // The latest list, pick and resolutions, for the timer that moves on after a confirmation.
@@ -225,9 +252,14 @@ export function Inbox(props: {
       props.onProject(nextProject(counts, filter, e.shiftKey ? -1 : 1));
       return;
     }
-    const on = (e.target as HTMLElement).closest(".inbox-row.on, .inbox-detail");
+    const on = (e.target as HTMLElement).closest(".inbox-row.on, .inbox-one");
     // Not while an issue sheet covers the Inbox: the decision under it is not the one in view.
     if (!on || document.querySelector(".panel")) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      flick(e.key === "ArrowRight" ? 1 : -1);
+      return;
+    }
     const k = keys.current;
     const n = Number(e.key);
     const run =
@@ -302,7 +334,10 @@ export function Inbox(props: {
             <kbd>t</kbd> send back
           </span>
           <span>
-            <kbd>1–9</kbd> answer
+            <kbd>1–9</kbd> pick, <kbd>↵</kbd> send
+          </span>
+          <span>
+            <kbd>← →</kbd> flick through
           </span>
           {counts.length > 1 && (
             <span>
@@ -314,6 +349,25 @@ export function Inbox(props: {
           </span>
         </div>
       </div>
+      <div className="inbox-one">
+      {open && (
+        <div className="inbox-flick">
+          <button className="btn small" disabled={at <= 0} onClick={() => flick(-1)} aria-label="Previous decision">
+            ‹
+          </button>
+          <span>
+            {at + 1} of {ordered.length}
+          </span>
+          <button className="btn small" disabled={at >= ordered.length - 1} onClick={() => flick(1)} aria-label="Next decision">
+            ›
+          </button>
+          {!open.group && !resolved.has(open.id) && (
+            <button className="btn small" onClick={onLater} title={openLater ? "Put it back among the others" : "Goes to the end of your list for a day. It keeps waiting for you, and nothing is sent."}>
+              {openLater ? "Bring back" : "Later"}
+            </button>
+          )}
+        </div>
+      )}
       {open?.group && open.kind === "ask" && (
         <FindingsCard key={open.id} decision={open} resolved={resolved} failed={failed} now={now} onOpenIssue={props.onOpenIssue} onAct={act} keys={keys} />
       )}
@@ -345,6 +399,7 @@ export function Inbox(props: {
           waiting={open.issue ? waitOf(open.issue.key, waits) : null}
         />
       )}
+      </div>
     </div>
     </div>
   );
@@ -450,15 +505,26 @@ function NotifyLink(props: { onOpen: () => void; notices: Notice[]; now: number;
 }
 
 /** Questions first: an agent is blocked on each one. The human's own work blocks no agent directly, so it comes last. */
-const GROUP_ORDER: DecisionKind[] = ["ask", "approve", "conflict", "land", "input", "own"];
-const GROUP_LABEL: Record<DecisionKind, string> = {
+type Group = DecisionKind | "permission" | "task" | "later";
+const GROUP_ORDER: Group[] = ["ask", "permission", "task", "approve", "conflict", "land", "input", "own", "later"];
+const GROUP_LABEL: Record<Group, string> = {
   ask: "Questions",
+  permission: "Permissions",
+  task: "Only you can do",
+  later: "Later",
   approve: "Approvals",
   own: "Your own work",
   conflict: "Conflicts",
   input: "Waiting agents",
   land: "Stopped lands",
 };
+
+/** The group a decision is listed in: a question by what its agent said it asks for. */
+function groupOf(d: Decision, later: boolean): Group {
+  if (later) return "later";
+  const kind = d.kind === "ask" ? d.ask?.brief?.kind : null;
+  return kind === "permission" || kind === "task" ? kind : d.kind;
+}
 
 /**
  * Details of the issues the Inbox's decisions name (why an approval waits, whether a land
@@ -516,6 +582,8 @@ function planOf(detail: IssueDetail | undefined) {
   return detail?.goal_plan ?? null;
 }
 
+const ASK_WAITS = { choice: "waits for your choice", permission: "asks for your permission", task: "needs you to do something", none: "waits for your answer" };
+
 /** What last happened, in one line under a decision in the list: good is teal, bad is red. */
 function eventOf(d: Decision, detail: IssueDetail | undefined, place?: { n: number; of: number }): { text: string; tone: "good" | "bad" | null; agent: string | null } {
   const who = (vendor: string | null) => VENDOR_LABEL[vendorOf(vendor)];
@@ -525,7 +593,7 @@ function eventOf(d: Decision, detail: IssueDetail | undefined, place?: { n: numb
       // The place first: a narrow list cuts the end of the line.
       const at = place ? `${place.n} of ${place.of} · ` : "";
       if (d.ask!.finding) return { text: `${at}${who(d.ask!.asked_by)} asks you to accept a P${d.ask!.finding.priority} finding`, tone: null, agent: d.ask!.asked_by };
-      return { text: `${at}${who(d.ask!.asked_by)} waits for your answer`, tone: null, agent: d.ask!.asked_by };
+      return { text: `${at}${who(d.ask!.asked_by)} ${ASK_WAITS[d.ask!.brief?.kind ?? "none"]}`, tone: null, agent: d.ask!.asked_by };
     case "approve": {
       if (d.issue && d.issue.origin !== "nitely") return { text: `Waits in ${originName(d.issue.origin)}`, tone: null, agent };
       const proposal = proposalOf(detail);
@@ -580,7 +648,7 @@ function InboxRow(props: {
       ? { text: outcomeOf(done), tone: "good" as const, agent: null }
       : eventOf(d, props.detail, props.place);
   // A question reads as itself, so two on one issue never look alike; the issue stays as context.
-  const question = d.kind === "ask" && d.ask ? firstLine(d.ask.question) : "";
+  const question = d.kind === "ask" && d.ask ? plain(askView(d.ask).question) : "";
   return (
     <button
       className={`inbox-row${props.on ? " on" : ""}${done ? " resolved" : ""}${props.leaving ? " leaving" : ""}`}
@@ -669,13 +737,19 @@ function DecisionDetail(props: {
     props.onAct(state === "Approved" ? "approve" : "todo", () => invoke("move_issue", { key: issue!.key, state, evidence: null, reason: null }));
   const native = issue?.origin === "nitely";
   const card = useRef<HTMLElement>(null);
-  const answer = (value: string) => {
-    if (!d.ask || !value.trim()) return;
+  const answer = (value: string, shown: string) => {
+    if (!d.ask) return;
     const id = d.ask.id;
-    props.onAct("answer", () => invoke("answer_ask", { id, answer: value.trim() }).then(() => drafts.delete(id)), value.trim());
+    // The same question asked again gets the same answer; one that fails stays in the Inbox.
+    const send = async () => {
+      for (const each of [id, ...(d.repeats ?? [])]) await invoke("answer_ask", { id: each, answer: value });
+      dropDraft(id);
+    };
+    props.onAct("answer", send, shown);
   };
   // A review finding the agent asks the person to accept as it is: signed in the backend.
   const finding = d.kind === "ask" ? (d.ask?.finding ?? null) : null;
+  const view = d.kind === "ask" && d.ask && !finding ? askView(d.ask) : null;
   const decideFinding = (accept: boolean, line: string) => {
     if (!d.ask || !line.trim()) return;
     const id = d.ask.id;
@@ -689,8 +763,8 @@ function DecisionDetail(props: {
         // A goal plan is approved with its edits, from its own button.
         approve: d.kind === "approve" && native && !plan ? () => move("Approved") : undefined,
         todo: (d.kind === "approve" || d.kind === "land") && native && issue && !proposal && !plan ? () => move("Todo") : undefined,
-        option: d.kind === "ask" && d.ask && !finding ? (i) => d.ask!.options[i] !== undefined && answer(d.ask!.options[i]) : undefined,
-        reply: d.kind === "ask" ? () => card.current?.querySelector<HTMLInputElement>(".dd-words input")?.focus() : undefined,
+        // 1 to 9 are set by the question's answers (AskAnswer).
+        reply: d.kind === "ask" ? () => card.current?.querySelector<HTMLElement>(".dd-words input, .dd-words textarea")?.focus() : undefined,
       };
   const finish = () =>
     props.onAct("done", () => invoke("move_issue", { key: issue!.key, state: "Done", evidence: "Done by the human, outside Nitely.", reason: null }));
@@ -725,20 +799,34 @@ function DecisionDetail(props: {
   return (
     <article className={`inbox-detail decision-${d.kind}`} ref={card}>
       <div className="dd-context">
-        <span className="dd-kind">{proposal ? "Playbook change" : plan ? "Goal plan" : finding ? "Review finding" : KIND_WORD[d.kind]}</span>
-        {issue && <span className="mono muted">{issue.key}</span>}
+        <span className="dd-kind">{proposal ? "Playbook change" : plan ? "Goal plan" : finding ? "Review finding" : view ? ASK_KIND[view.kind ?? "none"] : KIND_WORD[d.kind]}</span>
+        {issue && !view && <span className="mono muted">{issue.key}</span>}
         <span className="dd-meta" title={`Waiting since ${new Date(d.since * 1000).toLocaleString()}`}>
           {[issue?.kind, `${d.kind === "ask" ? "asked" : "waiting"} ${ago(now, d.since)}`].filter(Boolean).join(" · ")}
         </span>
       </div>
-      {issue ? (
+      {view ? (
+        <>
+          <p className="ask-about small">
+            <AgentMark vendor={d.ask!.asked_by} size={16} />
+            {issue ? (
+              <button className="link" onClick={() => props.onOpenIssue(issue.key)} title="Open the issue">
+                <span className="mono">{issue.key}</span> {issue.title}
+              </button>
+            ) : (
+              <span>{VENDOR_LABEL[vendorOf(d.ask!.asked_by)]}, about no issue</span>
+            )}
+          </p>
+          <AskWhat view={view} repeats={d.repeats?.length ?? 0} onOpenIssue={props.onOpenIssue} />
+        </>
+      ) : issue ? (
         <button className="dd-title" onClick={() => props.onOpenIssue(issue.key)} title="Open the issue">
           {d.kind === "approve" && !proposal && !plan && native ? approvalSolution(detail?.reviews[0]).title : issue.title}
         </button>
       ) : (
         <p className="dd-title mono">{d.row?.branch ?? d.repo ?? "No issue"}</p>
       )}
-      {track && (
+      {track && !view && (
         <div className="dd-track">
           <StationTrack track={track} size="full" now={now} />
         </div>
@@ -749,7 +837,7 @@ function DecisionDetail(props: {
           {behindSummary(props.waiting, now) && <span className="muted">, {behindSummary(props.waiting, now)}</span>}
         </p>
       )}
-      <div className="dd-card">
+      {!view && <div className="dd-card">
         {agent ? <AgentMark vendor={agent} state={d.kind === "ask" ? null : live} size={22} /> : <span className="dd-nobody" />}
         <div className="dd-card-body">
           <p className="dd-who">{[agent && VENDOR_LABEL[vendorOf(agent)], d.row?.branch, status].filter(Boolean).join(" · ")}</p>
@@ -762,7 +850,7 @@ function DecisionDetail(props: {
           )}
           {(d.kind === "conflict" || d.kind === "input" || d.kind === "land") && folderOf(d) && <p className="decision-path mono">{folderOf(d)}</p>}
         </div>
-      </div>
+      </div>}
       <div className="dd-actions">
         {resolved && (
           <p className={`dd-outcome${resolved.done ? " done" : ""}`} role="status">
@@ -771,9 +859,7 @@ function DecisionDetail(props: {
           </p>
         )}
         {!resolved && d.kind === "ask" && d.ask && finding && <DecideFinding askId={d.ask.id} busy={busy} onDecide={decideFinding} />}
-        {!resolved && d.kind === "ask" && d.ask && !finding && (
-          <Answer askId={d.ask.id} options={d.ask.options} busy={busy} onAnswer={answer} />
-        )}
+        {!resolved && view && <AskAnswer askId={d.ask!.id} view={view} busy={busy} onAnswer={answer} onKeys={props.keys} />}
         {!resolved && !pending && d.kind === "approve" && issue?.origin === "nitely" && (
           <div className="actions">
             <button className="btn primary" disabled={busy} onClick={() => move("Approved")}>
@@ -808,8 +894,9 @@ function DecisionDetail(props: {
           </div>
         )}
       </div>
+      {view && <AskDetails view={view} onOpenIssue={props.onOpenIssue} />}
       <div className="dd-links">
-        {issue && (
+        {issue && !view && (
           <button className="link" onClick={() => props.onOpenIssue(issue.key)}>
             Open issue
           </button>
@@ -1052,7 +1139,7 @@ function Body(props: { decision: Decision; detail?: IssueDetail; integration: st
           </>
         );
       }
-      return <p className="decision-matter">{d.ask!.question}</p>;
+      return null; // A question is AskWhat's.
     }
     case "approve": {
       // A mirrored issue waits for the human in its own tracker; Nitely ran no playbook on it.
@@ -1152,40 +1239,8 @@ function listReasons(reasons: string[]): string {
   return reasons.length > 3 ? `${shown}; and ${reasons.length - 3} more` : shown;
 }
 
-/** An ask's options as buttons, and a line for anything else. */
-/** Answers being typed, by ask, so picking another decision and coming back keeps the words. */
+/** Reasons being typed for a review finding, by ask, so picking another decision and coming back keeps the words. */
 const drafts = new Map<number, string>();
-
-function Answer(props: { askId: number; options: string[]; busy: boolean; onAnswer: (value: string) => void }) {
-  const [text, setTextState] = useState(() => drafts.get(props.askId) ?? "");
-  const setText = (value: string) => {
-    setTextState(value);
-    if (value) drafts.set(props.askId, value);
-    else drafts.delete(props.askId);
-  };
-  return (
-    <div className="dd-answer">
-      {props.options.map((o, i) => (
-        <button key={o} className={`dd-option${i === 0 ? " primary" : ""}`} disabled={props.busy} onClick={() => props.onAnswer(o)} title={i < 9 ? `Answer (${i + 1})` : undefined}>
-          <span className="dd-option-n">{i + 1}</span>
-          {o}
-        </button>
-      ))}
-      <form
-        className="dd-words"
-        onSubmit={(e) => {
-          e.preventDefault();
-          props.onAnswer(text);
-        }}
-      >
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={props.options.length ? "Or answer in your words…" : "Your answer…"} />
-        <button className="btn primary" disabled={props.busy || !text.trim()}>
-          Send
-        </button>
-      </form>
-    </div>
-  );
-}
 
 /** Accept or send back a review finding, with the one line the record and the agent keep. */
 function DecideFinding(props: { askId: number; busy: boolean; onDecide: (accept: boolean, line: string) => void }) {
@@ -1279,7 +1334,7 @@ function showDecisionWhenStacked() {
   // The decision's place below the list is the same whichever decision opens in it, so it is
   // scrolled to now, not after the new one renders.
   const split = document.querySelector<HTMLElement>(".inbox-split");
-  const detail = document.querySelector<HTMLElement>(".inbox-detail");
+  const detail = document.querySelector<HTMLElement>(".inbox-one");
   if (!split || !detail || getComputedStyle(split).gridTemplateColumns.trim().split(/\s+/).length > 1) return;
   detail.scrollIntoView({ block: "start" });
 }

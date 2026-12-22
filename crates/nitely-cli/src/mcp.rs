@@ -807,10 +807,23 @@ fn tools() -> Value {
         },
         {
             "name": "ask",
-            "description": "Ask the human something only they can decide: a product question (scope, wording, what to build), something irreversible or outside this machine (credentials, accounts, licenses, signing, money), or a task only they can do. It goes to their inbox. Returns an id. With key, an In Progress issue waits in Needs You until they answer, and the answer moves it back to you (or to Todo for the next agent, if you are gone by then); the answer also comes as a notice on your next nitely call, or from get_answer. Keep working on whatever does not depend on the answer. Never ask for an approval: when a change needs one, submit already puts it in their inbox. A question about the board or the code (who holds a file, whether an issue is done, whether a finding is stale, resubmit or wait) goes to triage instead.",
+            "description": "Ask the human something only they can decide: a product question (scope, wording, what to build), something irreversible or outside this machine (credentials, accounts, licenses, signing, money), or a task only they can do. It goes to their inbox. Returns an id. With key, an In Progress issue waits in Needs You until they answer, and the answer moves it back to you (or to Todo for the next agent, if you are gone by then); the answer also comes as a notice on your next nitely call, or from get_answer. Keep working on whatever does not depend on the answer. Never ask for an approval: when a change needs one, submit already puts it in their inbox. A question about the board or the code (who holds a file, whether an issue is done, whether a finding is stale, resubmit or wait) goes to triage instead. The person flicks through these: ask one thing per ask, in words that stand alone without the chat, give the options with what each leads to, mark the one you recommend and say why, and put everything long in evidence. Recommend only what you would do yourself; leave it out when you have no view. Ask separately for permissions that cover different things.",
             "inputSchema": { "type": "object", "required": ["question"], "properties": {
-                "question": { "type": "string" },
-                "options": { "type": "array", "items": { "type": "string" } },
+                "question": { "type": "string", "description": "One plain line, up to 300 characters, without history or links to other issues." },
+                "options": { "type": "array", "description": "The real alternatives, up to 9; the person can always answer in words. A permission needs one to allow and one to refuse.", "items": { "anyOf": [
+                    { "type": "string" },
+                    { "type": "object", "required": ["label"], "properties": {
+                        "label": { "type": "string" },
+                        "effect": { "type": "string", "description": "What happens if they pick it, in one line." },
+                        "recommended": { "type": "boolean" }
+                    } }
+                ] } },
+                "kind": { "type": "string", "enum": ["choice", "permission", "task"], "description": "choice: which way to go (the default). permission: let you do something you may not do alone, such as publish, spend, delete. task: something only they can do." },
+                "why_you": { "type": "string", "description": "Why only the person can decide it, in one line. Needed with any field below, a kind, an effect or a recommendation." },
+                "stake": { "type": "string", "description": "What depends on it, in one line. For a permission, exactly what a yes covers and what cannot be undone." },
+                "reason": { "type": "string", "description": "Why you recommend the marked option, in one line." },
+                "multiple": { "type": "boolean", "description": "The options go together: the person can pick several." },
+                "evidence": { "type": "string", "description": "Background, findings and links, in Markdown. Folded until they open it, so nothing they must know to decide is only here." },
                 "key": { "type": "string", "description": "The issue it is about." }
             } }
         },
@@ -1861,12 +1874,8 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             json!({ "ok": true })
         }
         "ask" => {
-            let options: Vec<String> = args
-                .get("options")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
-            let ask = db.create_ask(req(args, "question")?, &options, str_arg(args, "key"), Some(&server.place()), &actor)?;
+            let new = nitely_core::ask_brief::NewAsk::read(args)?;
+            let ask = db.create_ask_with(&new.question, &new.options, new.brief.as_ref(), str_arg(args, "key"), Some(&server.place()), &actor)?;
             // Its issue waits in Needs You for the answer, which puts it back (NIT-277).
             db.wait_on_ask(&ask, &actor)?;
             // Show the agent as waiting on the board until it moves on.

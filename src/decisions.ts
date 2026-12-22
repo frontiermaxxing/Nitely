@@ -2,6 +2,7 @@
 // tell (why an approval waits, whether a land stopped), from issue details. The Inbox draws them.
 
 import type { Ask, Board, IssueDetail, IssueRecord, Session, TaskRow } from "./types";
+import { foldRepeats } from "./askView.ts";
 // Straight from the modules rather than ./ui, so node:test can load this file without the CSS.
 import { VENDOR_LABEL, livenessOf, vendorOf } from "./ui/agents.ts";
 import { trackOf, type Track } from "./ui/lifecycle.ts";
@@ -21,6 +22,8 @@ export interface Decision {
   folder?: string | null;
   repo: string | null;
   ask: Ask | null;
+  /** The same question asked again in the same words (`foldRepeats`): the answer goes to these too. */
+  repeats?: number[];
   /** When it started waiting on the human. */
   since: number;
   /** 1 (urgent) to 4 (low); 5 when the issue has no priority or there is no issue. */
@@ -145,10 +148,10 @@ export function decisionsOf(board: Board, details: Map<string, IssueDetail>, now
   const repoProject = new Map(board.repos.map((r) => [r.name, r.project]));
   const withProject = (d: Decision): Decision => ({ ...d, project: d.issue?.project ?? (d.repo ? repoProject.get(d.repo) : null) ?? projectOf(d) });
 
-  for (const ask of board.asks) {
+  for (const { ask, repeats } of foldRepeats(board.asks)) {
     const at = rowOf(ask.issue_key);
     const issue = issueOf(ask.issue_key);
-    out.push({ id: `ask-${ask.id}`, kind: "ask", issue, row: at?.row ?? null, repo: at?.repo ?? null, ask, since: ask.asked_at, urgency: urgencyOf(issue) });
+    out.push({ id: `ask-${ask.id}`, kind: "ask", issue, row: at?.row ?? null, repo: at?.repo ?? null, ask, ...(repeats.length ? { repeats } : {}), since: ask.asked_at, urgency: urgencyOf(issue) });
   }
   // The board lists an issue that waits on a person under its worktree row when it has one
   // (that row's needs_me is set), and in needs_me_issues only when it has none.
@@ -356,11 +359,6 @@ export function shownDecisions(live: Decision[], resolved: Map<string, Resolved>
   const out = live.filter((d) => !gone.has(d.id) && !resolved.has(d.id));
   for (const r of resolved.values()) out.push(r.decision);
   return out.sort(byUrgency);
-}
-
-/** A question's first line with words in it: what a list row shows of it. */
-export function firstLine(question: string): string {
-  return question.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0) ?? "";
 }
 
 /**

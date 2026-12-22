@@ -363,6 +363,23 @@ export interface Ask {
   /** When the answer reached an agent, and which (NIT-547). */
   delivered_at?: number | null;
   delivered_to?: string | null;
+  /** What makes it a short decision (NIT-803); absent when it was asked in words only. */
+  brief?: AskBrief | null;
+}
+
+/** A short decision's parts beside its question and options (crates/nitely-core/src/ask_brief.rs). */
+export interface AskBrief {
+  kind?: "choice" | "permission" | "task" | null;
+  /** What depends on it; for a permission, exactly what a yes covers. */
+  stake?: string | null;
+  why_you?: string | null;
+  /** What each option leads to, in the options' order; empty where the agent did not say. */
+  effects?: string[];
+  recommended?: string[];
+  reason?: string | null;
+  multiple?: boolean;
+  /** Markdown, folded until opened. */
+  evidence?: string | null;
 }
 
 export interface Project {

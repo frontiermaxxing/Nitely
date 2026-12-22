@@ -1145,7 +1145,7 @@ fn decisions(db: &crate::Db) -> std::result::Result<(Value, std::collections::Ha
             "id": format!("ask-{}", a.id),
             "since": a.asked_at,
             "issue": issue.as_ref().map(issue_json),
-            "ask": { "id": a.id, "question": a.question, "options": a.options, "asked_by": a.asked_by, "finding": a.finding },
+            "ask": { "id": a.id, "question": a.question, "options": a.options, "asked_by": a.asked_by, "finding": a.finding, "brief": a.brief },
             "patch_id": patch,
         }));
     }

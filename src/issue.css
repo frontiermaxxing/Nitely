@@ -193,6 +193,10 @@ button.journey-toggle:focus-visible { outline: 2px solid var(--focus); outline-o
 .ask-answer p {
   margin: 0;
 }
+.ask-answer-words {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .ask-issue,
 .ask-meta {
   margin: 0;

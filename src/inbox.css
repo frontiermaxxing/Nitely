@@ -77,18 +77,9 @@ button.dd-title:hover { text-decoration: underline; text-decoration-color: var(-
 .decision-path { margin: 0; color: var(--fg-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .dd-actions .actions { margin-top: 0; }
 
-.dd-answer { display: flex; flex-direction: column; gap: 8px; }
-.dd-option {
-  display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line-strong);
-  background: none; text-align: left; cursor: pointer; font-size: var(--text-md); line-height: 1.4;
-}
-.dd-option:hover:not(:disabled) { background: var(--hover); }
-.dd-option.primary { background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: var(--weight-medium); }
-.dd-option.primary:hover:not(:disabled) { background: var(--fg); opacity: 0.88; }
-.dd-option:disabled { opacity: 0.5; cursor: default; }
-.dd-option:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.dd-option-n { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--fg-3); flex: none; }
-.dd-option.primary .dd-option-n { color: inherit; opacity: 0.6; }
+.ask-about { display: flex; align-items: center; gap: 8px; margin: -8px 0 0; color: var(--fg-3); }
+.ask-about .link { min-width: 0; text-align: left; color: var(--fg-2); text-decoration: none; }
+.ask-about .link:hover { text-decoration: underline; }
 .dd-words {
   display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 4px 0 14px; border-radius: 8px;
   background: var(--surface); border: 1px solid var(--line);
@@ -164,7 +155,7 @@ button.dd-title:hover { text-decoration: underline; text-decoration-color: var(-
 .decision-age { color: var(--fg-3); font-family: var(--font-mono); font-size: 11.5px; text-align: right; white-space: nowrap; }
 
 /* Under the app's own title bar (Windows), the bar takes the top of the padding. */
-.drag-titlebar .inbox-head, .drag-titlebar .inbox-detail { padding-top: 12px; }
+.drag-titlebar .inbox-head, .drag-titlebar .inbox-flick { padding-top: 12px; }
 
 /* The split answers to the Inbox's own width (NIT-591): beside the sidebar, a window 800 px wide
    left the open decision about 140 px. Narrower, the list takes less; narrower still, they stack. */
@@ -180,7 +171,7 @@ button.dd-title:hover { text-decoration: underline; text-decoration-color: var(-
   .inbox-group-head, .inbox-row { padding-left: 16px; padding-right: 16px; }
   .inbox-keys { display: none; }
   .inbox-detail { padding: 20px 16px 40px; }
-  .drag-titlebar .inbox-head, .drag-titlebar .inbox-detail { padding-top: 20px; }
+  .drag-titlebar .inbox-head { padding-top: 20px; }
 }
 /* The empty Inbox's "Meanwhile" list is outside the split's container: it follows the window. */
 @media (max-width: 760px) {

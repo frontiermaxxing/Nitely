@@ -7,6 +7,7 @@ pub mod accept;
 mod tracking_scenario;
 pub mod crew_rules;
 pub mod activity;
+pub mod ask_brief;
 pub mod approval;
 pub mod auto_land;
 pub mod awake;

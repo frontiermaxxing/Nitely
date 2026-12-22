@@ -14,6 +14,7 @@ import { INHERITED_OPTIONS, type ModeOptions, type ReviewMode } from "../reviewM
 import { performanceFixture, configurePerformance, clearPerformance, paceFixture } from "./performance";
 import { leaderboardBoardFixture, leaderboardDeleteFixture, leaderboardSendFixture, leaderboardFixture, leaderboardJoinFixture, leaderboardReportFixture, leaderboardStatusFixture } from "./leaderboard";
 import type {
+  AskBrief,
   LaneRun,
   LanesOverview,
   BatchesOverview,
@@ -151,9 +152,9 @@ interface IssueSpec {
   story: Step[];
   /** Progress lines the agent reported while working. */
   notes?: string[];
-  ask?: { question: string; options: string[]; finding?: { priority: number; text: string } };
+  ask?: { question: string; options: string[]; finding?: { priority: number; text: string }; brief?: AskBrief };
   /** More questions on the same issue, asked after `ask`, still open (NIT-172). */
-  moreAsks?: string[];
+  moreAsks?: (string | { question: string; options: string[]; brief?: AskBrief })[];
   /** Further requests to accept a finding, made after the first (the Inbox puts them on one card, NIT-571). */
   moreFindings?: { question: string; finding: { priority: number; text: string } }[];
   /** The agent session in the issue's worktree, if one is open. */
@@ -213,8 +214,16 @@ const ISSUES: IssueSpec[] = [
     key: "NIT-33", title: "Decide where review findings below P1 go", kind: "improvement", priority: 3, vendor: "claude",
     from: 9, to: 0.7, story: ["filed", "claim", "work", "gate", "review", "passhuman", "ask"],
     notes: ["Listing where P2 and P3 findings end up today"],
-    ask: { question: "Should P2 and P3 review findings become issues automatically, or stay on the pull request?", options: ["File them as issues", "Leave them on the PR"] },
-    moreAsks: ["Should a P1 finding still stop the land after you approved?\nToday it does; the reviewer may be wrong about a file you know."],
+    ask: { question: "Should P2 and P3 review findings become issues automatically, or stay on the pull request?", options: ["File them as issues", "Leave them on the PR"], brief: {
+      kind: "choice", stake: "How much of each review ends up on your board.", why_you: "It is a taste call about how busy the board should be.",
+      effects: ["Nothing is lost, and the board grows by two or three issues a day.", "The board stays short, and findings nobody reads there are lost."],
+      recommended: ["File them as issues"], reason: "Half of last week's P2 findings were real and were never fixed.",
+      evidence: "## Last week\n\n| Priority | Found | Fixed |\n| --- | --- | --- |\n| P2 | 14 | 7 |\n| P3 | 31 | 4 |\n\nThe counts come from the pull requests of [NIT-27](nitely://issue/NIT-27) and nine others.",
+    } },
+    moreAsks: ["Should a P1 finding still stop the land after you approved?\nToday it does; the reviewer may be wrong about a file you know.",
+      { question: "Which of these should a review also check?", options: ["Migrations", "Public API changes", "Copy in the app", "Test names"], brief: { kind: "choice", why_you: "Each one adds time to every review.", multiple: true, effects: ["About 20 seconds a review.", "About 40 seconds a review.", "", ""], recommended: ["Migrations", "Public API changes"], reason: "These two are where a mistake is hard to undo." } },
+      { question: "May I turn the new review rules on for every project?", options: ["Turn them on", "Keep them off"], brief: { kind: "permission", stake: "Every open branch in all projects is reviewed again. It uses your subscription and cannot be stopped halfway.", why_you: "It spends your quota.", recommended: ["Turn them on"], reason: "The trial on one project found two real bugs." } },
+      { question: "The rules were copied from an older file. That file has a section on tests that no longer matches how the gate runs, and two sections that say the same thing in different words. Nothing reads the old file today except one script. Should the old file go now, or stay until that script is changed? I recommend removing it with the script in one change.", options: ["Remove it now", "Keep it until the script is changed"] }],
     live: { state: "idle", seen: 48, activity: "Asked: where should P2 findings go?" }, branch: { ahead: 2, dirty_files: 0 }, checks: "success",
   },
   {
@@ -643,7 +652,7 @@ function build(): World {
           claimed = null;
           break;
         case "ask":
-          lastAsk = { id: askId++, issue_key: spec.key, asked_by: agent, question: spec.ask!.question, options: spec.ask!.options, answer: null, asked_at: ts, answered_at: null, finding: spec.ask!.finding ?? null };
+          lastAsk = { id: askId++, issue_key: spec.key, asked_by: agent, question: spec.ask!.question, options: spec.ask!.options, answer: null, asked_at: ts, answered_at: null, finding: spec.ask!.finding ?? null, brief: spec.ask!.brief };
           timeline.push({ ts, actor: agent, kind: "ask", summary: spec.ask!.question });
           break;
         case "answer":
@@ -665,9 +674,10 @@ function build(): World {
     const open = lastAsk as Ask | null;
     if (open) {
       world.asks.push(open);
-      for (const [n, question] of (spec.moreAsks ?? []).entries()) {
+      for (const [n, more] of (spec.moreAsks ?? []).entries()) {
+        const { question, options, brief } = typeof more === "string" ? { question: more, options: [], brief: undefined } : more;
         const at = open.asked_at + 60 * (n + 1);
-        world.asks.push({ ...open, id: askId++, question, options: [], asked_at: at });
+        world.asks.push({ ...open, id: askId++, question, options, brief, asked_at: at });
         timeline.push({ ts: at, actor: open.asked_by, kind: "ask", summary: question });
       }
       for (const [n, more] of (spec.moreFindings ?? []).entries()) {
