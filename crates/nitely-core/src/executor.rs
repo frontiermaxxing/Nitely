@@ -157,7 +157,7 @@ impl Drop for Scratch {
 
 /// Bounded shell-free transport, including bounded stdout/stderr. Input is a file, so a peer
 /// that never reads stdin cannot block our deadline. Never retries a request after dispatch.
-fn process(
+pub(crate) fn process(
     mut cmd: std::process::Command,
     input: &[u8],
     timeout: Duration,

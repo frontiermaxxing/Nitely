@@ -28,6 +28,7 @@ pub mod goal_report;
 pub mod goals;
 pub mod goal_branch;
 mod goal_repair;
+pub mod host_threads;
 pub mod http;
 pub mod github;
 pub mod install;

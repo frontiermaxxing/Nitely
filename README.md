@@ -127,6 +127,7 @@ To build it from source:
 | `next_task`, `start_task` | Claim the most urgent issue; create its branch and worktree and run setup |
 | `widen` | Add directories to a sparse light worktree (`[worktree] mode = "light"`, docs/build-lanes.md) |
 | `report`, `note`, `ask`, `get_answer` | Say what they are doing, leave handoffs, ask you something |
+| `link_thread`, `thread_events` | Link an issue to its T3 Code thread, locally, and see what the thread was told ([docs/host-threads.md](docs/host-threads.md)) |
 | `request_acceptance` | Ask you to accept one review finding as it is (a trade-off you decided), signed when you do |
 | `file_issue`, `file_issues`, `update_issue`, `get_issue`, `list_issues` | Work the backlog (evidence required; Done needs proof; only you approve) |
 | `run_gate`, `submit`, `land` | Run the gate; hand in a branch for review and a pull request; merge it |
@@ -142,6 +143,8 @@ Every command has a CLI twin (`nitely submit`, `nitely land APP-4`, ...); `nitel
 - [Setting up a repo](docs/setup.md): what connecting writes, agent instructions, hooks.
 - [Playbooks](docs/playbooks.md): branches, gates, reviews, approvals, landing, and private terms
   that must never reach a repo. [A worked example](docs/playbooks/example.toml).
+- [T3 Code threads](docs/host-threads.md): issues linked to the threads that work on them, and what
+  a thread hears after an answer or a reconnect
 - [GitHub, Bitbucket and Linear](docs/integrations.md): pull requests, checks and the one-time move
   off Linear.
 - [Agents on other machines](docs/other-machines.md): share this machine's backlog on your network.
