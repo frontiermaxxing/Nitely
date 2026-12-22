@@ -65,8 +65,9 @@ impl Digest {
 
 /// The person's own moves, as the event table records them.
 const DECISIONS: &[&str] = &["answer", "issue_moved", "issue_edited", "goal_changed", "note", "project_review_mode_changed", "project_focus_changed", "project_yolo_changed", "reviewer_settings_changed", "owner_changed", "issue_created", "ask_closed"];
-/// Outcomes of work, whoever's they are: lands, sent-backs, a goal done or dropped.
-const OUTCOMES: &[&str] = &["landed", "land_failed", "goal_state", "memory_wait"];
+/// Outcomes of work, whoever's they are: lands, sent-backs, a goal done or dropped, a question an
+/// agent reconciled or reopened (NIT-802), which its asker is told and which is no answer.
+const OUTCOMES: &[&str] = &["landed", "land_failed", "goal_state", "memory_wait", crate::reconcile::RECONCILED, crate::reconcile::REPLACED, crate::reconcile::REOPENED];
 /// A reviewer that stopped or started being able to run (NIT-362): news for every reader, whatever
 /// issue noticed it, since every review goes to the same reviewers.
 const REVIEWERS: &[&str] = &[crate::reviewer_health::UNAVAILABLE, crate::reviewer_health::AVAILABLE];
@@ -194,6 +195,7 @@ fn line(e: &FeedEvent) -> String {
             let what = if parts.is_empty() { "it".to_string() } else { format!("its {}", parts.join(" and ")) };
             format!("The person edited {what} on {}: read it again", e.issue_key.as_deref().unwrap_or("an issue"))
         }
+        crate::reconcile::RECONCILED | crate::reconcile::REPLACED | crate::reconcile::REOPENED => format!("{}: {said}", e.issue_key.as_deref().unwrap_or("A question")),
         "ask_closed" => format!("The person closed the ask{on}"),
         "reviewer_settings_changed" => format!("The person changed the reviewer settings: {said}"),
         "land_failed" => format!("{} was sent back from landing: {said}", e.issue_key.as_deref().unwrap_or("A change")),

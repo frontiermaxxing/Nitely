@@ -172,8 +172,8 @@ pub fn track_of(issue: &IssueRecord, timeline: &[TimelineEntry], change_reviews:
                     w.restart("working", e.ts);
                 }
             }
-            "ask" => open_asks += 1,
-            "answer" | "ask_closed" => open_asks = (open_asks - 1).max(0),
+            "ask" | "ask_reopened" => open_asks += 1,
+            "answer" | "ask_closed" | "ask_reconciled" => open_asks = (open_asks - 1).max(0),
             "land_failed" => {
                 // A terminal attempt belongs in history. Keep the issue's real state
                 // (including any approval) and return its display to the next owner.

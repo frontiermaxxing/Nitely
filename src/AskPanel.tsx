@@ -151,6 +151,21 @@ function AskOutcome({ ask, now }: { ask: Ask; now: number }) {
       </div>
     );
   }
+  const kept = ask.reconciliation;
+  if (kept) {
+    return (
+      <div className="ask-answer">
+        <span className="muted small">
+          {agentLabel(kept.recorded_by)} {kept.outcome === "decision" ? "recorded that you decided this in chat" : "withdrew this as obsolete"} {ago(now, kept.recorded_at)}. You did not answer it here.
+        </span>
+        <p>{kept.decision}</p>
+        {kept.original_wording && <p className="muted small">Quoted: “{kept.original_wording}”{kept.said_at ? `, ${ago(now, kept.said_at)}` : ""}</p>}
+        <p className="muted small">Scope: {kept.scope}</p>
+        <p className="muted small">Source: {kept.source_thread}</p>
+        <p className="muted small">Evidence: {kept.evidence}</p>
+      </div>
+    );
+  }
   if (ask.closed) return <p className="ask-answer muted">Closed without an answer: {ask.closed}.</p>;
   return null;
 }

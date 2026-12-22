@@ -307,6 +307,10 @@ pub struct Ask {
     pub delivered_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivered_to: Option<String>,
+    /// An agent's record that closed it (NIT-802): never the person's answer. Read with one ask
+    /// (`Db::ask`), not with lists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconciliation: Option<crate::reconcile::Reconciliation>,
 }
 
 impl Ask {
@@ -1499,14 +1503,21 @@ impl Db {
             return Ok(());
         }
         let issue = self.issue(key)?.with_context(|| format!("no issue {key}"))?;
-        let open: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM ask WHERE issue_key = ?1 COLLATE NOCASE AND answer IS NULL AND closed IS NULL",
-            [&issue.key],
-            |r| r.get(0),
-        )?;
-        if open > 0 {
-            let (s, it) = if open == 1 { ("", "it") } else { ("s", "them") };
-            bail!("{} has {open} open question{s}: answer {it} first (Cancel the issue with a reason to drop {it} with it)", issue.key);
+        let open: Vec<(i64, String)> = self
+            .conn
+            .prepare("SELECT id, question FROM ask WHERE issue_key = ?1 COLLATE NOCASE AND answer IS NULL AND closed IS NULL ORDER BY id")?
+            .query_map([&issue.key], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if !open.is_empty() {
+            let (s, it) = if open.len() == 1 { ("", "it") } else { ("s", "them") };
+            let which: Vec<String> = open.iter().map(|(id, q)| format!("ask {id} \"{q}\"")).collect();
+            // In Tracking an agent may settle one decided in chat, or obsolete (NIT-802).
+            let how = if crate::project_modes::tracking_issue(self, &issue.key).unwrap_or(false) {
+                ". An agent can settle one the person already decided in chat, or that is obsolete (reconcile_ask)"
+            } else {
+                ""
+            };
+            bail!("{} has {} open question{s}: answer {it} first (Cancel the issue with a reason to drop {it} with it). Open: {}{how}", issue.key, open.len(), which.join("; "));
         }
         Ok(())
     }
@@ -2191,14 +2202,18 @@ impl Db {
     }
 
     pub fn ask(&self, id: i64) -> Result<Option<Ask>> {
-        Ok(self
+        let mut ask = self
             .conn
             .query_row(
                 &format!("SELECT {ASK_COLUMNS} FROM ask a LEFT JOIN issue i ON i.key = a.issue_key COLLATE NOCASE WHERE a.id = ?1"),
                 [id],
                 ask_from_row,
             )
-            .optional()?)
+            .optional()?;
+        if let Some(a) = ask.as_mut().filter(|a| a.closed.is_some()) {
+            a.reconciliation = crate::reconcile::active(&self.conn, id)?;
+        }
+        Ok(ask)
     }
 
     /// The questions waiting on the person. One whose issue has closed is not: its issue's close
@@ -2237,7 +2252,9 @@ impl Db {
         if ask.answer.is_some() {
             bail!("ask {id} is already answered");
         }
-        if let Some(why) = &ask.closed {
+        // An agent's record never keeps the person from answering (NIT-802).
+        let reconciled = crate::reconcile::yield_to_answer(&tx, &ask, ts)?;
+        if let Some(why) = ask.closed.as_ref().filter(|_| !reconciled) {
             bail!("ask {id} needs no answer any more: it {why}");
         }
         let ts = now();
@@ -2258,65 +2275,7 @@ impl Db {
                 "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, 'human', ?2, 'answer', ?3)",
                 params![ts, k, answer.trim()],
             )?;
-            // The work that waited on it goes on (NIT-277): an issue `ask` put in Needs You goes
-            // back, once nothing else it asked is open, to its asker while that agent is live, and
-            // otherwise to Todo, where next_task gives it to the next agent with the answer on its
-            // timeline.
-            // Whether the Needs You it is in is an ask's wait: the move that began that wait, recorded
-            // on its asks, is still the issue's latest entry into Needs You. An answer to any question
-            // in that wait (a triage question that went to the person, say) can then end it; a Needs
-            // You entered since, for an approval, is not the ask's to end. It goes back to the agent
-            // whose question began the wait.
-            let entry = latest_needs_you_entry(&tx, k)?;
-            // A review that needs the person's approval, recorded since the wait began, is an
-            // approval waiting in the same Needs You (submit moves it there without leaving it
-            // first): the answer does not end that, nor one the person's acceptance of a finding
-            // left waiting (`awaits_approval`). A review that asked for changes sends the work back
-            // to its agent, so it does not count.
-            let moved: Option<String> = match entry {
-                Some(e) => tx
-                    .query_row(
-                        "SELECT a.asked_by FROM ask a JOIN event w ON w.id = ?2
-                         WHERE a.issue_key = ?1 AND a.wait_event = ?2 AND a.moved_from IS NOT NULL
-                           AND NOT EXISTS (SELECT 1 FROM review r WHERE r.issue_key = ?1 COLLATE NOCASE AND r.approver = 'human' AND r.verdict != 'changes' AND r.ts >= w.ts)
-                           AND NOT EXISTS (SELECT 1 FROM event x WHERE x.issue_key = ?1 AND x.type = 'awaits_approval' AND x.id > w.id)
-                         ORDER BY a.id LIMIT 1",
-                        params![k, e],
-                        |r| r.get(0),
-                    )
-                    .optional()?,
-                None => None,
-            };
-            let state: Option<String> = tx.query_row("SELECT state FROM issue WHERE key = ?1", [k], |r| r.get(0)).optional()?;
-            // Any other question on it still open keeps it waiting, whoever asked it; one about a
-            // review finding holds only the land (`keeps_waiting`).
-            let open: Vec<bool> = tx
-                .prepare("SELECT finding IS NOT NULL FROM ask WHERE issue_key = ?1 AND answer IS NULL AND closed IS NULL")?
-                .query_map([k], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            if let Some(asker) = moved.filter(|_| state.as_deref() == Some(NEEDS_HUMAN) && !keeps_waiting(&open)) {
-                let seen: Option<(String, i64)> =
-                    tx.query_row("SELECT state, last_seen_at FROM session WHERE id = ?1", [&asker], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-                // An asker with no live session record (gone, or one that cannot be told: the CLI,
-                // a remote agent) gets the answer as a notice if it calls again, and the work waits
-                // in Todo for whoever claims it next.
-                let (to, to_type, claim, why) = match seen {
-                    Some((s, at)) if s != "ended" && at >= ts - crate::sessions::GONE_AFTER_SECS => {
-                        ("In Progress", "started", true, "answered; back to the agent that asked")
-                    }
-                    _ => ("Todo", "unstarted", false, "answered; it waits for the next agent, with the answer on its timeline"),
-                };
-                tx.execute(
-                    "UPDATE issue SET state = ?2, state_type = ?3, updated_at = ?4,
-                       claimed_by = CASE WHEN ?5 THEN ?6 ELSE NULL END, claimed_at = CASE WHEN ?5 THEN ?7 ELSE NULL END
-                     WHERE key = ?1",
-                    params![k, to, to_type, iso(ts), claim, asker, ts],
-                )?;
-                tx.execute(
-                    "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, 'human', ?2, 'issue_moved', ?3)",
-                    params![ts, k, format!("{NEEDS_HUMAN} → {to}: {why}")],
-                )?;
-            }
+            end_ask_wait(&tx, k, ts, "human", "answered")?;
         }
         tx.commit()?;
         self.ask(id)?.context("ask vanished")
@@ -2393,6 +2352,71 @@ impl Db {
     }
 }
 
+/// Ends the wait issue `k` began for a question that just closed, answered by the person or
+/// reconciled by an agent (`how`), unless something else still holds it. `by` is who closed it.
+pub(crate) fn end_ask_wait(tx: &rusqlite::Transaction, k: &str, ts: i64, by: &str, how: &str) -> Result<()> {
+    // The work that waited on it goes on (NIT-277): an issue `ask` put in Needs You goes
+    // back, once nothing else it asked is open, to its asker while that agent is live, and
+    // otherwise to Todo, where next_task gives it to the next agent with the answer on its
+    // timeline.
+    // Whether the Needs You it is in is an ask's wait: the move that began that wait, recorded
+    // on its asks, is still the issue's latest entry into Needs You. An answer to any question
+    // in that wait (a triage question that went to the person, say) can then end it; a Needs
+    // You entered since, for an approval, is not the ask's to end. It goes back to the agent
+    // whose question began the wait.
+    let entry = latest_needs_you_entry(tx, k)?;
+    // A review that needs the person's approval, recorded since the wait began, is an
+    // approval waiting in the same Needs You (submit moves it there without leaving it
+    // first): the answer does not end that, nor one the person's acceptance of a finding
+    // left waiting (`awaits_approval`). A review that asked for changes sends the work back
+    // to its agent, so it does not count.
+    let moved: Option<String> = match entry {
+        Some(e) => tx
+            .query_row(
+                "SELECT a.asked_by FROM ask a JOIN event w ON w.id = ?2
+                 WHERE a.issue_key = ?1 AND a.wait_event = ?2 AND a.moved_from IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM review r WHERE r.issue_key = ?1 COLLATE NOCASE AND r.approver = 'human' AND r.verdict != 'changes' AND r.ts >= w.ts)
+                   AND NOT EXISTS (SELECT 1 FROM event x WHERE x.issue_key = ?1 AND x.type = 'awaits_approval' AND x.id > w.id)
+                 ORDER BY a.id LIMIT 1",
+                params![k, e],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+    let state: Option<String> = tx.query_row("SELECT state FROM issue WHERE key = ?1", [k], |r| r.get(0)).optional()?;
+    // Any other question on it still open keeps it waiting, whoever asked it; one about a
+    // review finding holds only the land (`keeps_waiting`).
+    let open: Vec<bool> = tx
+        .prepare("SELECT finding IS NOT NULL FROM ask WHERE issue_key = ?1 AND answer IS NULL AND closed IS NULL")?
+        .query_map([k], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if let Some(asker) = moved.filter(|_| state.as_deref() == Some(NEEDS_HUMAN) && !keeps_waiting(&open)) {
+        let seen: Option<(String, i64)> =
+            tx.query_row("SELECT state, last_seen_at FROM session WHERE id = ?1", [&asker], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        // An asker with no live session record (gone, or one that cannot be told: the CLI,
+        // a remote agent) gets the answer as a notice if it calls again, and the work waits
+        // in Todo for whoever claims it next.
+        let (to, to_type, claim, why) = match seen {
+            Some((s, at)) if s != "ended" && at >= ts - crate::sessions::GONE_AFTER_SECS => {
+                ("In Progress", "started", true, "back to the agent that asked")
+            }
+            _ => ("Todo", "unstarted", false, "it waits for the next agent, with the answer on its timeline"),
+        };
+        tx.execute(
+            "UPDATE issue SET state = ?2, state_type = ?3, updated_at = ?4,
+               claimed_by = CASE WHEN ?5 THEN ?6 ELSE NULL END, claimed_at = CASE WHEN ?5 THEN ?7 ELSE NULL END
+             WHERE key = ?1",
+            params![k, to, to_type, iso(ts), claim, asker, ts],
+        )?;
+        tx.execute(
+            "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, ?2, ?3, 'issue_moved', ?4)",
+            params![ts, by, k, format!("{NEEDS_HUMAN} → {to}: {how}; {why}")],
+        )?;
+    }
+    Ok(())
+}
+
 /// The event of the issue's latest move into Needs You from another state: where its current wait
 /// began. A move from Needs You to Needs You begins none.
 fn latest_needs_you_entry(conn: &rusqlite::Connection, key: &str) -> Result<Option<i64>> {
@@ -2424,6 +2448,7 @@ fn ask_from_row(r: &Row) -> rusqlite::Result<Ask> {
         finding: r.get::<_, Option<String>>(9)?.and_then(|f| serde_json::from_str(&f).ok()),
         delivered_at: r.get(10)?,
         delivered_to: r.get(11)?,
+        reconciliation: None,
     })
 }
 

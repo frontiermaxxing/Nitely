@@ -382,7 +382,7 @@ fn ask_waits_end(db: &Db, ids: &[String], rows: &[(i64, u8, String)]) -> Result<
     for (ts, question, cwd) in &asked {
         let place = cwd.as_deref().map(normalize);
         let candidates: Vec<(Option<String>, Option<i64>)> = {
-            let mut stmt = db.conn.prepare("SELECT cwd, answered_at FROM ask WHERE question = ?1 AND asked_at BETWEEN ?2 - 5 AND ?2 + 5 ORDER BY ABS(asked_at - ?2)")?;
+            let mut stmt = db.conn.prepare("SELECT cwd, COALESCE(answered_at, (SELECT r.recorded_at FROM ask_reconciliation r WHERE r.ask_id = ask.id AND r.state = 'active')) FROM ask WHERE question = ?1 AND asked_at BETWEEN ?2 - 5 AND ?2 + 5 ORDER BY ABS(asked_at - ?2)")?;
             let found = stmt.query_map(params![question, ts], |r| Ok((r.get(0)?, r.get(1)?)))?;
             found.collect::<rusqlite::Result<_>>()?
         };

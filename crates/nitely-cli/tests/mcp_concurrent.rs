@@ -285,3 +285,33 @@ fn review_declarations_use_the_target_project_and_rejected_updates_write_nothing
     drop(mcp);
     std::fs::remove_dir_all(base).ok();
 }
+
+/// Over MCP an agent settles a question decided in chat, as itself, and Done then goes through; the
+/// question's answer stays the person's (NIT-802).
+#[test]
+fn an_agent_reconciles_a_question_and_closes_its_issue() {
+    use nitely_core::issues::{Actor, NewIssue};
+    use nitely_core::project_modes::{Mode, Options};
+
+    let (mut mcp, _run, base) = setup("nitely-mcp-reconcile");
+    let mut db = nitely_core::Db::open(&base.join("nitely.db")).unwrap();
+    db.set_project_review_mode("APP", Mode::Tracking, Options::default(), 0, &Actor::Human).unwrap();
+    let key = db.create_issue(&NewIssue { project: "APP".into(), title: "Chart".into(), body: "Draw the chart".into(), kind: "feature".into(), evidence: "scenario".into(), source: "human".into(), ..Default::default() }, &Actor::Human).unwrap().key;
+    let ask = db.create_ask("Which color?", &[], Some(&key), None, &Actor::Agent("claude:other".into())).unwrap().id;
+    let mut call = |id: i64, name: &str, args: Value| {
+        mcp.call(id, name, args);
+        mcp.next(Duration::from_secs(20)).unwrap()
+    };
+    let done = json!({ "key": key, "state": "Done", "evidence": "drawn" });
+    assert_eq!(call(30, "update_issue", done.clone())["result"]["isError"], true);
+    let kept = text(&call(31, "reconcile_ask", json!({ "id": ask, "key": key, "outcome": "decision", "decision": "Blue", "scope": "This chart", "source_thread": "thread-7", "said_at": "2026-10-22T09:30:00Z", "original_wording": "Blue, please", "evidence": "Message 12" })));
+    assert!(kept["record"]["recorded_by"].as_str().unwrap().starts_with("claude"), "{kept}");
+    let read = text(&call(32, "get_answer", json!({ "id": ask })));
+    assert!(read["answer"].is_null() && read["reconciliations"][0]["decision"] == "Blue", "{read}");
+    let closed = call(33, "update_issue", done);
+    assert!(closed["result"]["isError"].is_null(), "{closed}");
+    assert_eq!(db.issue(&key).unwrap().unwrap().state, "Done");
+    drop(db);
+    drop(mcp);
+    std::fs::remove_dir_all(base).ok();
+}

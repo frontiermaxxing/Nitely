@@ -128,6 +128,7 @@ To build it from source:
 | `widen` | Add directories to a sparse light worktree (`[worktree] mode = "light"`, docs/build-lanes.md) |
 | `report`, `note`, `ask`, `get_answer` | Say what they are doing, leave handoffs, ask you something |
 | `link_thread`, `thread_events` | Link an issue to its T3 Code thread, locally, and see what the thread was told ([docs/host-threads.md](docs/host-threads.md)) |
+| `reconcile_ask`, `reopen_ask` | In a Tracking project, record that you already decided a question in chat, or withdraw an obsolete one, as the agent and never as your answer; undo that |
 | `request_acceptance` | Ask you to accept one review finding as it is (a trade-off you decided), signed when you do |
 | `file_issue`, `file_issues`, `update_issue`, `get_issue`, `list_issues` | Work the backlog (evidence required; Done needs proof; only you approve) |
 | `run_gate`, `submit`, `land` | Run the gate; hand in a branch for review and a pull request; merge it |

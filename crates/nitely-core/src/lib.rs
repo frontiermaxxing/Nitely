@@ -3,6 +3,7 @@
 //! on it are in nitely-crew.
 
 pub mod accept;
+pub mod reconcile;
 #[cfg(test)]
 mod tracking_scenario;
 pub mod crew_rules;

@@ -363,6 +363,19 @@ export interface Ask {
   /** When the answer reached an agent, and which (NIT-547). */
   delivered_at?: number | null;
   delivered_to?: string | null;
+  /** An agent's record that closed it, never the person's answer (crates/nitely-core/src/reconcile.rs). */
+  reconciliation?: {
+    id: number;
+    outcome: "decision" | "withdrawn";
+    decision: string;
+    scope: string;
+    source_thread: string;
+    said_at: number | null;
+    original_wording: string | null;
+    evidence: string;
+    recorded_by: string;
+    recorded_at: number;
+  } | null;
 }
 
 export interface Project {

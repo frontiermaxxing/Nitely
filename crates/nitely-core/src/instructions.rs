@@ -78,6 +78,7 @@ question about the board (who holds an issue, whether it is done) goes to `triag
 7. If you stop before it is done, `note` with handoff: true: what is done, what is left, what you were unsure about.
 8. Link every issue and ask you name with the `url` the tools return.
 9. `updates` says what the person did and what changed since you last looked: call it when you resume.
+10. Use `reconcile_ask` to record an ordinary decision made in chat or withdraw an obsolete question. Use `reopen_ask` to correct a record. Only the human grants permission.
 
 Priority: 1 data loss or a leak; 2 wrong and relied on, or a blocker; 3 can wait; 4 nice to have. Todo when an agent \
 can do it now, Backlog for ideas and waiting work, owner human for work only the human can do.";
