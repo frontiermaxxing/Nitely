@@ -11,9 +11,13 @@ use tauri::{AppHandle, Manager};
 /// Sent with a decision's id when the person clicks its toast; the Inbox opens on it.
 pub const OPEN_DECISION_EVENT: &str = "nitely://open-decision";
 
+/// Where the OS's answer to one notification goes: taken, or why not.
+type Answer = tauri::async_runtime::Sender<Result<(), String>>;
+
 /// Shows one toast. `decision` is the decision a click opens, or none for a batch (the Inbox).
+/// Ok means the OS took it: the frontend counts it delivered on that alone, and tries an error again.
 #[tauri::command]
-pub fn notify(app: AppHandle, title: String, body: String, decision: Option<String>) -> Result<(), String> {
+pub async fn notify(app: AppHandle, title: String, body: String, decision: Option<String>) -> Result<(), String> {
     if crate::harness::on() {
         // Under the test harness: written down for the test, and shown only when it asks.
         crate::harness::record_notification(&title, &body, decision.as_deref());
@@ -21,11 +25,21 @@ pub fn notify(app: AppHandle, title: String, body: String, decision: Option<Stri
             return Ok(());
         }
     }
-    show(&app, &title, &body, decision)
+    let (answer, mut answered) = tauri::async_runtime::channel(1);
+    let on = app.clone();
+    // On the main thread, where the OS's notification objects have always been made; the answer is
+    // awaited off it, since the Mac gives its own later.
+    app.run_on_main_thread(move || show(&on, &title, &body, decision, answer)).map_err(|e| e.to_string())?;
+    answered.recv().await.unwrap_or_else(|| Err("the notification was dropped before the OS answered".into()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>, answer: Answer) {
+    answer.try_send(show_now(app, title, body, decision)).ok();
 }
 
 #[cfg(windows)]
-fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> Result<(), String> {
+fn show_now(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> Result<(), String> {
     use tauri_winrt_notification::Toast;
     // An installed Nitely has its own app id (the installer's shortcut carries it); a dev build
     // has none registered, and Windows shows toasts only for a registered one.
@@ -44,8 +58,8 @@ fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> R
 }
 
 #[cfg(target_os = "macos")]
-fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> Result<(), String> {
-    mac::show(app, title, body, decision)
+fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>, answer: Answer) {
+    mac::show(app, title, body, decision, answer)
 }
 
 /// Readies the Mac's notifications when the app starts (elsewhere there is nothing to ready).
@@ -141,9 +155,10 @@ mod mac {
         });
     }
 
-    pub fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> Result<(), String> {
+    pub fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>, answer: super::Answer) {
         if !in_bundle() {
-            return Ok(());
+            answer.try_send(Ok(())).ok();
+            return;
         }
         init(app);
         let content = UNMutableNotificationContent::new();
@@ -156,19 +171,17 @@ mod mac {
             None => format!("inbox:{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)),
         };
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &content, None);
-        let added = block2::RcBlock::new(|error: *mut NSError| {
+        let added = block2::RcBlock::new(move |error: *mut NSError| {
             // SAFETY: the center passes a valid NSError or null.
-            if let Some(e) = unsafe { error.as_ref() } {
-                eprintln!("notifications: {}", e.localizedDescription());
-            }
+            let refused = unsafe { error.as_ref() }.map(|e| format!("could not show the notification: {}", e.localizedDescription()));
+            answer.try_send(refused.map_or(Ok(()), Err)).ok();
         });
         UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, Some(&added));
-        Ok(())
     }
 }
 
 #[cfg(target_os = "linux")]
-fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> Result<(), String> {
+fn show_now(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> Result<(), String> {
     let shown = notify_rust::Notification::new()
         .appname("Nitely")
         .summary(title)
@@ -191,7 +204,7 @@ fn show(app: &AppHandle, title: &str, body: &str, decision: Option<String>) -> R
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn show(_app: &AppHandle, _title: &str, _body: &str, _decision: Option<String>) -> Result<(), String> {
+fn show_now(_app: &AppHandle, _title: &str, _body: &str, _decision: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
