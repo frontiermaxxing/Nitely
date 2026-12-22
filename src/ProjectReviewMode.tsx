@@ -116,8 +116,8 @@ export function ProjectReviewModeSettings({ control, version }: { control: Revie
         <RadioCards<ReviewMode> aria-label="Review mode" options={DEVELOPMENT_MODES.map((mode) => ({ value: mode, label: MODE_LABEL[mode], why: MODE_DESCRIPTION[mode] }))} value={draft.mode} disabled={off} onChange={pick} />
       </SettingsRow>}
       {saved && draft && tracking && <div className="review-mode-tracking">
-        <p>Agents keep the whole coordination flow: the board, claims, branches and worktrees, notes, questions, triage, the crew and goals. When an agent hands a change in, Nitely rebases it onto main, pushes it and closes the issue. A rebase conflict goes back to the agent.</p>
-        <p className="muted small">Nothing runs on it: no tests, no review, no pull request, no audits and no full suite on main. Paths your rules send to you, and blocked paths, still wait for you. Agents are told not to write tests or wait for a review.</p>
+        <p>Agents keep the board: issues and claims, notes, questions, triage and goals. Your project's own instructions decide the checkout, branches, checks and landing.</p>
+        <p className="muted small">If your instructions, or the crew, hand a change in through Nitely, it lands at once with no tests and no review. Paths your rules send to you, and blocked paths, still wait for you there; a change an agent commits on its own never passes those rules.</p>
       </div>}
       {saved && saved.migration_changes.length > 0 && <div className="review-mode-migrated" role="status">
         <p><strong>{saved.migrated_from === saved.mode ? `${MODE_LABEL[saved.mode]} changed` : `${RETIRED_LABEL[saved.migrated_from ?? ""] ?? "The old mode"} became ${MODE_LABEL[saved.mode]}`}.</strong> Nitely's modes are now Fast, Careful and Release. What changed for this project:</p>

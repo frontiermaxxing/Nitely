@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Config, RepoConfig};
 use crate::db::Db;
-use crate::instructions::{SETUP_DESCRIPTION, SETUP_GUIDE, WORKFLOW};
+use crate::instructions::{ANY_PROJECT, SETUP_DESCRIPTION, SETUP_GUIDE};
 use crate::playbook::{git, Playbook, PLAYBOOK_PATH};
 
 const BLOCK_START: &str = "<!-- nitely:start -->";
@@ -664,8 +664,8 @@ fn claude_plan(nitely: &str, repoint: bool) -> Result<AgentPlan> {
     let skill = dir.join("skills").join("nitely").join("SKILL.md");
     changes.push(Change::file(
         &skill,
-        "a skill with the Nitely workflow",
-        format!("---\nname: nitely\ndescription: How to take, report, submit and land work in a repo Nitely tracks. Use it whenever the nitely MCP tools are available or the session says the repo is connected to Nitely.\n---\n\n{}\n", crate::instructions::skill_text()),
+        "a skill that says where a project's Nitely workflow is",
+        format!("---\nname: nitely\ndescription: How to track work in a repo connected to Nitely, whatever the project's mode. Use it whenever the nitely MCP tools are available or the session says the repo is connected to Nitely.\n---\n\n{ANY_PROJECT}\n"),
     ));
     changes.push(Change::file(
         &dir.join("skills").join("nitely-test-optimize").join("SKILL.md"),
@@ -766,9 +766,9 @@ fn codex_plan(nitely: &str, repoint: bool) -> Result<AgentPlan> {
     let agents_md = dir.join("AGENTS.md");
     let existing = std::fs::read_to_string(&agents_md).unwrap_or_default();
     let block = format!(
-        "{BLOCK_START}\n## Repos connected to Nitely\n\nWhen the `nitely` MCP tools are available, the repo is tracked by Nitely:\n\n{WORKFLOW}\n{BLOCK_END}"
+        "{BLOCK_START}\n## Repos connected to Nitely\n\n{ANY_PROJECT}\n{BLOCK_END}"
     );
-    changes.push(Change::file(&agents_md, "the Nitely workflow in Codex's global instructions", with_block(&existing, &block)));
+    changes.push(Change::file(&agents_md, "where a project's Nitely workflow is, in Codex's global instructions", with_block(&existing, &block)));
     Ok(AgentPlan { agent: "Codex".into(), found, changes, error: None })
 }
 
@@ -1091,8 +1091,21 @@ mod tests {
         let stale = agent_plans("nitely", true);
         assert_eq!(pending_in(&stale), vec![skill.to_string_lossy().into_owned()]);
         assert!(apply_agents(&stale).1.is_empty());
-        assert!(std::fs::read_to_string(&skill).unwrap().contains(WORKFLOW));
+        assert!(std::fs::read_to_string(&skill).unwrap().contains(ANY_PROJECT));
         assert_eq!(pending_changes(&agent_plans("nitely", true)), 0);
+
+        // Codex's block from before NIT-799, with every managed step in it, is replaced where it
+        // stands; the person's own words around it stay.
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let agents_md = codex.join("AGENTS.md");
+        std::fs::write(&agents_md, format!("# Mine\n\n{BLOCK_START}\n{}\n{BLOCK_END}\n\nIn APP, use the main checkout.\n", crate::instructions::WORKFLOW)).unwrap();
+        assert!(apply_agents(&agent_plans("nitely", true)).1.is_empty());
+        let text = std::fs::read_to_string(&agents_md).unwrap();
+        assert!(text.starts_with("# Mine\n\n") && text.ends_with("\n\nIn APP, use the main checkout.\n"), "{text}");
+        assert!(text.contains(ANY_PROJECT) && !text.contains("start_task"), "{text}");
+        assert_eq!(pending_changes(&agent_plans("nitely", true)), 0);
+        std::fs::remove_dir_all(&codex).unwrap();
 
         // Hooks written by an install at another path are pointed at the current command.
         let text = std::fs::read_to_string(&settings).unwrap();

@@ -53,7 +53,7 @@ export const MODE_DESCRIPTION: Record<ReviewMode, string> = {
   careful: "Quick checks, and every change is reviewed. Goal items are reviewed without blocking.",
   release: "The full suite and a blocking review for every change, landing alone on main.",
   custom: "Choose every setting. Only Custom can turn a safety net off.",
-  tracking: "Nitely coordinates the agents and checks nothing: no tests, no review, no pull request. A change lands as soon as it is handed in.",
+  tracking: "Nitely is the board and nothing more: no worktrees, tests, review or pull requests of its own. Agents make and land changes the way your project says.",
 };
 /** Development checks changes before and after they land; Tracking only coordinates the agents. */
 export type ProjectKind = "development" | "tracking";

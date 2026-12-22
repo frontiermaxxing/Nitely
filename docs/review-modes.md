@@ -1,9 +1,9 @@
 # Project review modes
 
 A project is either **Development** or **Tracking**. Development, the default, tests and reviews
-each change before it lands, as one of the presets below sets. Tracking checks nothing: Nitely
-coordinates the agents and lands each change as soon as it is handed in. It suits a project that is
-not code, such as research or writing. [tracking.md](tracking.md) explains it and when to use each.
+each change before it lands, as one of the presets below sets. In Tracking, Nitely is only
+the board: your project's own instructions decide how changes are made, checked and landed. It suits
+research or writing, and code with a way of working of its own. [tracking.md](tracking.md) explains it and when to use each.
 
 Open a project's **Settings → Review mode**. Choose Development or Tracking; under Development, pick a preset, inspect the settings it selects, and
 save. Changing any individual setting switches the selection to Custom. The mode applies to the

@@ -1137,7 +1137,7 @@ fn run_hook(vendor: &str, payload: Option<&str>) -> Result<()> {
     };
     // Claude Code adds a SessionStart hook's output to the session: the repo's Nitely instructions.
     if vendor == "claude" && event.kind == "session_start" {
-        if let Some(text) = nitely_core::instructions::for_dir(&Config::load()?, &event.cwd) {
+        if let Some(text) = nitely_core::instructions::session_start(&Config::load()?, &event.cwd) {
             println!("{text}");
         }
     }
