@@ -67,8 +67,14 @@ test("a decision is told once, a batch as one, the count follows, and nothing in
     // The toast's click (the event the OS toast sends) opens the Inbox; answered, the count goes down.
     await app.page.invoke("plugin:event|emit", { event: "nitely://open-decision", payload: one.decision });
     await app.page.waitFor(`return location.hash.startsWith("#inbox");`, { what: "the Inbox opened" });
-    await app.page.invoke("answer_ask", { id: Number(one.decision.slice("ask-".length)), answer: "Yes" });
+    // A deep link must allow answering its exact question, even over an open Inbox.
+    const id = Number(one.decision.slice("ask-".length));
+    const openAsk = (id) => app.page.invoke("plugin:event|emit", { event: "nitely://open-issue", payload: "ask:" + id });
+    await openAsk(id);
+    await app.page.click({ css: ".ask-panel .dd-option" });
     await countIs(4);
+    assert.equal((await app.page.invoke("ask_detail", { id })).answer, "Yes");
+    await app.page.click({ css: ".ask-panel .panel-head .ghost" });
 
     // In the Inbox with the window focused, a new question shows there and is not told. Focus is
     // emulated in the page: the harness never takes the person's focus.
@@ -97,6 +103,14 @@ test("a decision is told once, a batch as one, the count follows, and nothing in
     const closed = await nextToast(4, "the toast for the question asked while closed");
     assert.equal(closed.title, "A question for you");
     assert.equal(closed.body, "APP-1 asks: Asked while the app was closed?");
+    const other = Number(closed.decision.slice("ask-".length));
+    await openAsk(other);
+    await app.page.click({ css: ".ask-panel .dd-words input" });
+    await app.page.type("Keep this version");
+    await app.page.click({ css: ".ask-panel .dd-words button" });
+    await countIs(8);
+    assert.equal((await app.page.invoke("ask_detail", { id: other })).answer, "Keep this version");
+    assert.equal((await app.page.invoke("ask_detail", { id })).answer, "Yes");
   } catch (e) {
     console.error(app.log());
     console.error(JSON.stringify(notifications(home)));

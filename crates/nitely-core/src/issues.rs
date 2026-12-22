@@ -2230,6 +2230,9 @@ impl Db {
         if *actor != Actor::Human {
             bail!("only a human answers asks");
         }
+        // Both the linked panel and Inbox can be open. Check under the write
+        // lock so a second answer cannot replace the one already recorded.
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let ask = self.ask(id)?.with_context(|| format!("no ask {id}"))?;
         if ask.answer.is_some() {
             bail!("ask {id} is already answered");
@@ -2238,7 +2241,6 @@ impl Db {
             bail!("ask {id} needs no answer any more: it {why}");
         }
         let ts = now();
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE ask SET answer = ?2, answered_at = ?3 WHERE id = ?1",
             params![id, answer.trim(), ts],

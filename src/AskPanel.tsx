@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "./backend";
 import type { Ask } from "./types";
 import { agentLabel, agentTitle, ago } from "./util";
 import { Loading } from "./ui";
 import { Markdown } from "./ui/Markdown";
+import { Answer, DecideFinding, drafts } from "./Inbox";
 import "./issue.css";
 
 export { askIdOf } from "./askToken";
@@ -12,19 +13,57 @@ export { askIdOf } from "./askToken";
  * One ask as its link opens it (NIT-546): the question, its options, the answer and when, who it
  * reached, and its issue. An answered ask shows as answered, not as missing from the Inbox.
  */
-export function AskPanel(props: { id: number; now: number; version: number; onClose: () => void; onOpenIssue: (key: string) => void }) {
+export function AskPanel(props: { id: number; now: number; version: number; onChanged: () => void; onClose: () => void; onOpenIssue: (key: string) => void }) {
   const [ask, setAsk] = useState<Ask | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [copy, setCopy] = useState("Copy link");
+  const pending = useRef(false);
+  const read = useRef(0);
+  const [revision, refresh] = useState(0);
   useEffect(() => {
-    let live = true;
+    const request = ++read.current;
     invoke<Ask>("ask_detail", { id: props.id }).then(
-      (a) => live && (setAsk(a), setError(null)),
-      (e) => live && setError(String(e)),
+      (a) => {
+        if (request !== read.current || a.id !== props.id) return;
+        setAsk(a);
+        setError(null);
+        if (a.answer != null || a.closed) {
+          drafts.delete(a.id);
+          setFailure(null);
+        }
+      },
+      (e) => request === read.current && setError(String(e)),
     );
-    return () => {
-      live = false;
-    };
-  }, [props.id, props.version]);
+    return () => { read.current++; };
+  }, [props.id, props.version, revision]);
+
+  async function reply(value: string, accept?: boolean) {
+    const text = value.trim();
+    if (pending.current || !ask || ask.id !== props.id || ask.closed || ask.answer != null || !text) return;
+    if (!!ask.finding !== (accept !== undefined)) return;
+    const id = ask.id;
+    pending.current = true;
+    read.current++;
+    setBusy(true);
+    setFailure(null);
+    try {
+      if (accept === undefined) await invoke("answer_ask", { id, answer: text });
+      else if (accept) await invoke("accept_finding", { id, reason: text });
+      else await invoke("decline_finding", { id, why: text });
+      drafts.delete(id);
+      setAsk(null);
+      props.onChanged();
+    } catch (e) {
+      setFailure(String(e));
+    } finally {
+      pending.current = false;
+      read.current++;
+      refresh((n) => n + 1);
+      setBusy(false);
+    }
+  }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && props.onClose();
     window.addEventListener("keydown", onKey);
@@ -42,11 +81,18 @@ export function AskPanel(props: { id: number; now: number; version: number; onCl
               {ask?.issue_key && <span>/</span>}
               <span className="mono">ask {props.id}</span>
             </span>
+            <button className="link small" onClick={async () => {
+              try {
+                await navigator.clipboard.writeText("http://127.0.0.1:7423/a/" + props.id);
+                setCopy("Copied");
+              } catch { setCopy("Unable to copy"); }
+            }}>{copy}</button>
             <button className="btn ghost" onClick={props.onClose} title="Close (Esc)">
               ✕
             </button>
           </div>
-          {error && <p className="error">{error}</p>}
+          {error && <p className="error" role="alert">{error} <button className="link" onClick={() => refresh((n) => n + 1)}>Retry</button></p>}
+          {failure && <p className="error" role="alert">{failure}</p>}
           {!ask && !error && <Loading />}
           {ask && (
             <div className="ask-body">
@@ -54,7 +100,7 @@ export function AskPanel(props: { id: number; now: number; version: number; onCl
                 <span title={agentTitle(ask.asked_by)}>{agentLabel(ask.asked_by)}</span> asked {ago(props.now, ask.asked_at)}
               </p>
               <div className="ask-question"><Markdown src={ask.question} onOpenIssue={props.onOpenIssue} /></div>
-              {ask.options.length > 0 && (
+              {(ask.answer != null || ask.closed) && ask.options.length > 0 && (
                 <ul className="ask-options" aria-label="Options">
                   {ask.options.map((o) => (
                     <li key={o} className={o === ask.answer ? "chosen" : undefined}>
@@ -63,7 +109,17 @@ export function AskPanel(props: { id: number; now: number; version: number; onCl
                   ))}
                 </ul>
               )}
-              <AskOutcome ask={ask} now={props.now} />
+              {ask.answer != null || ask.closed ? (
+                <AskOutcome ask={ask} now={props.now} />
+              ) : ask.finding ? (
+                <>
+                  <p><b>P{ask.finding.priority}</b> {ask.finding.text}</p>
+                  <p className="muted small">Accepting signs this decision and removes this finding as a blocker. Send it back to request a fix.</p>
+                  <DecideFinding askId={ask.id} busy={busy || !!error} onDecide={(accept, line) => void reply(line, accept)} />
+                </>
+              ) : (
+                <Answer askId={ask.id} options={ask.options} busy={busy || !!error} onAnswer={(line) => void reply(line)} />
+              )}
               {ask.issue_key && (
                 <p className="ask-issue">
                   About{" "}
@@ -96,5 +152,5 @@ function AskOutcome({ ask, now }: { ask: Ask; now: number }) {
     );
   }
   if (ask.closed) return <p className="ask-answer muted">Closed without an answer: {ask.closed}.</p>;
-  return <p className="ask-answer muted">Waiting for your answer, in the Inbox.</p>;
+  return null;
 }

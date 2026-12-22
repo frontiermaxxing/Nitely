@@ -728,6 +728,7 @@ function DecisionDetail(props: {
       <div className="dd-context">
         <span className="dd-kind">{proposal ? "Playbook change" : plan ? "Goal plan" : finding ? "Review finding" : KIND_WORD[d.kind]}</span>
         {issue && <span className="mono muted">{issue.key}</span>}
+        {d.ask && <button className="link mono" onClick={() => props.onOpenIssue("ask:" + d.ask!.id)}>Ask {d.ask.id}</button>}
         <span className="dd-meta" title={`Waiting since ${new Date(d.since * 1000).toLocaleString()}`}>
           {[issue?.kind, `${d.kind === "ask" ? "asked" : "waiting"} ${ago(now, d.since)}`].filter(Boolean).join(" · ")}
         </span>
@@ -964,6 +965,7 @@ function FindingsCard(props: {
       <div className="dd-context">
         <span className="dd-kind">Review findings</span>
         {issue && <span className="mono muted">{issue.key}</span>}
+        {d.ask && <button className="link mono" onClick={() => props.onOpenIssue("ask:" + d.ask!.id)}>Ask {d.ask.id}</button>}
         <span className="dd-meta" title={`The oldest has waited since ${new Date(g.since * 1000).toLocaleString()}`}>
           oldest asked {ago(now, g.since)}
         </span>
@@ -1155,9 +1157,9 @@ function listReasons(reasons: string[]): string {
 
 /** An ask's options as buttons, and a line for anything else. */
 /** Answers being typed, by ask, so picking another decision and coming back keeps the words. */
-const drafts = new Map<number, string>();
+export const drafts = new Map<number, string>();
 
-function Answer(props: { askId: number; options: string[]; busy: boolean; onAnswer: (value: string) => void }) {
+export function Answer(props: { askId: number; options: string[]; busy: boolean; onAnswer: (value: string) => void }) {
   const [text, setTextState] = useState(() => drafts.get(props.askId) ?? "");
   const setText = (value: string) => {
     setTextState(value);
@@ -1189,7 +1191,7 @@ function Answer(props: { askId: number; options: string[]; busy: boolean; onAnsw
 }
 
 /** Accept or send back a review finding, with the one line the record and the agent keep. */
-function DecideFinding(props: { askId: number; busy: boolean; onDecide: (accept: boolean, line: string) => void }) {
+export function DecideFinding(props: { askId: number; busy: boolean; onDecide: (accept: boolean, line: string) => void }) {
   const [text, setTextState] = useState(() => drafts.get(props.askId) ?? "");
   const setText = (value: string) => {
     setTextState(value);

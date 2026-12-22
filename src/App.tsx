@@ -521,7 +521,7 @@ export function App() {
       {palette && <Palette projects={projects} onGo={setView} onOpenIssue={setOpenIssue} onChanged={changed} onClose={() => setPalette(false)} />}
       {keys && <KeysSheet onClose={closeKeys} />}
       {openIssue && askIdOf(openIssue) != null && (
-        <AskPanel id={askIdOf(openIssue)!} now={now} version={version} onClose={() => setOpenIssue(null)} onOpenIssue={setOpenIssue} />
+        <AskPanel key={openIssue} onChanged={changed} id={askIdOf(openIssue)!} now={now} version={version} onClose={() => setOpenIssue(null)} onOpenIssue={setOpenIssue} />
       )}
       {openIssue && askIdOf(openIssue) == null && (
         <IssuePanel
