@@ -1175,6 +1175,7 @@ impl Db {
                     [&i.key], |r| r.get(0),
                 )?;
                 i.track = track_of(&i, &self.timeline(&i.key)?, changes);
+                self.reconcile_land_retry(&mut i, &mut None)?;
                 if i.track.stuck.is_none() && i.state == "In Progress" {
                     let ts = now();
                     if let Some(last) = idle_since(&self.conn, &i.key, &recent_sessions(&self.conn, ts)?, ts)? {
@@ -1985,6 +1986,37 @@ impl Db {
         Ok(told)
     }
 
+    // Only a live retry can supersede a failed attempt without a new outcome.
+    // Read the active set at most once per board, and only when there is a failure.
+    fn reconcile_land_retry(&self, i: &mut IssueRecord, active: &mut Option<HashMap<String, i64>>) -> Result<()> {
+        if i.track.stuck.as_deref() != Some("Land stopped") {
+            return Ok(());
+        }
+        if active.is_none() {
+            let mut stmt = self.conn.prepare(
+                "SELECT issue_key, repo, queued_at FROM land_queue WHERE state = 'running' AND ended_at IS NULL",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+            let mut held = HashMap::new();
+            let mut running = HashMap::new();
+            for row in rows {
+                let (key, repo, queued) = row?;
+                if *held.entry(repo.clone()).or_insert_with(|| crate::land::held_by_live_land(std::path::Path::new(&repo))) {
+                    running.insert(key.to_uppercase(), queued);
+                }
+            }
+            *active = Some(running);
+        }
+        if let Some(&queued) = active.as_ref().and_then(|map| map.get(&i.key.to_uppercase())) {
+            if queued >= i.track.since.unwrap_or(0) {
+                i.track.station = "landing";
+                i.track.since = Some(queued);
+                i.track.stuck = None;
+            }
+        }
+        Ok(())
+    }
+
     /// Fills each issue's track: open issues from their timelines, read in one query; closed ones
     /// from their state, which is all a list shows of them.
     fn fill_tracks(&self, issues: &mut [IssueRecord]) -> Result<()> {
@@ -2010,10 +2042,12 @@ impl Db {
         let changes = self.change_reviews()?;
         let ts = now();
         let mut sessions = None;
+        let mut running_lands = None;
         for i in issues.iter_mut() {
             let key = i.key.to_uppercase();
             let timeline = if i.is_open() { timelines.get(&key).map(Vec::as_slice).unwrap_or(&[]) } else { &[] };
             i.track = track_of(i, timeline, changes.get(&key).copied().unwrap_or(0));
+            self.reconcile_land_retry(i, &mut running_lands)?;
             if i.track.stuck.is_none() && i.state == "In Progress" {
                 if sessions.is_none() {
                     sessions = Some(recent_sessions(&self.conn, ts)?);

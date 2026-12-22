@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APPROVALS, FINDINGS, findingsLeft, groupFindings, askPlaces, decisionsOf, detailFingerprints, detailsToRead, folderOf, sessionOf, groupApprovals, inProject, issueDecision, keyProject, nextProject, projectCounts, projectOf, firstLine, outcomeOf, shownDecisions, trackAfter, type Decision, type Resolved } from "./decisions.ts";
+import { landRecovery, APPROVALS, FINDINGS, findingsLeft, groupFindings, askPlaces, decisionsOf, detailFingerprints, detailsToRead, folderOf, sessionOf, groupApprovals, inProject, issueDecision, keyProject, nextProject, projectCounts, projectOf, firstLine, outcomeOf, shownDecisions, trackAfter, type Decision, type Resolved } from "./decisions.ts";
 import type { Ask, Board, IssueDetail, IssueRecord } from "./types.ts";
 import type { Track } from "./ui/lifecycle.ts";
 
@@ -312,4 +312,17 @@ test("NIT-337: only the issues a new board shows changed are read again", () => 
   } as unknown as Board);
   const pending = detailFingerprints(withPr("pending"));
   assert.deepEqual(detailsToRead(detailFingerprints(withPr("failure")), pending, new Set(["X-1"]), false), ["X-1"]);
+});
+
+test("a stopped land survives losing its checkout but never duplicates a question", () => {
+  const i = issue("X-10", "In Review");
+  const d = detail(i);
+  d.timeline.push({ ts: NOW - 20, actor: "agent", kind: "land_failed", summary: "Land stopped: no local branch names X-10" });
+  const details = new Map([[i.key, d]]);
+  const pending = decisionsOf(board([i]), details, NOW);
+  assert.deepEqual(pending.map((x) => [x.kind, x.since, x.row]), [["land", NOW - 20, null]]);
+  assert.deepEqual(decisionsOf(board([i], [ask(7, i.key, NOW)]), details, NOW).map((x) => x.kind), ["ask"]);
+  assert.notEqual(landRecovery(d.timeline[0].summary!, null), landRecovery("rebase conflict", null));
+  d.issue = issue(i.key, "Done");
+  assert.deepEqual(decisionsOf(board([i]), details, NOW), []);
 });

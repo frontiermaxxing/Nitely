@@ -149,6 +149,7 @@ pub fn track_of(issue: &IssueRecord, timeline: &[TimelineEntry], change_reviews:
                 reach(&mut t, &mut w, "gate", e.ts);
             }
             "gate_failed" => {
+                land_failed = false;
                 gate_failed = true;
                 reach(&mut t, &mut w, "gate", e.ts);
             }
@@ -159,6 +160,7 @@ pub fn track_of(issue: &IssueRecord, timeline: &[TimelineEntry], change_reviews:
             }
             "review_failed" => review_failed = true,
             "submit" => {
+                land_failed = false;
                 // A submit that got this far finished its review, and a failed push leaves the
                 // branch unseen until the next submit.
                 review_failed = false;
@@ -173,8 +175,11 @@ pub fn track_of(issue: &IssueRecord, timeline: &[TimelineEntry], change_reviews:
             "ask" => open_asks += 1,
             "answer" | "ask_closed" => open_asks = (open_asks - 1).max(0),
             "land_failed" => {
+                // A terminal attempt belongs in history. Keep the issue's real state
+                // (including any approval) and return its display to the next owner.
                 land_failed = true;
-                reach(&mut t, &mut w, "landing", e.ts);
+                t.reached.entry("landing").or_insert(e.ts);
+                w.restart(if issue.state == "In Progress" { "working" } else { "review" }, e.ts);
             }
             "landed" => {
                 land_failed = false;
@@ -222,9 +227,10 @@ pub fn track_of(issue: &IssueRecord, timeline: &[TimelineEntry], change_reviews:
     t.rounds = rounds.max(change_reviews);
     t.asking = open_asks > 0;
     if t.station != "done" {
-        if land_failed {
-            // A stopped land keeps the issue's state (often In Review), but the work is at Landing.
-            t.station = "landing";
+        if land_failed && matches!(t.station, "working" | "review" | "landing") {
+            if t.station == "landing" {
+                t.station = "review";
+            }
             t.stuck = Some("Land stopped".into());
         } else if gate_failed {
             t.stuck = Some("Gate failed".into());
@@ -317,12 +323,12 @@ mod tests {
     }
 
     #[test]
-    fn stopped_land_is_at_landing_until_the_work_moves_again() {
+    fn stopped_land_preserves_review_and_approval_without_claiming_a_worker() {
         let t = track_of(&issue("Approved"), &with(&[("submit", "passed; waits"), ("issue_moved", "In Progress → Needs You"), ("issue_moved", "Needs You → Approved"), ("land_failed", "Land stopped")]), 0);
-        assert_eq!((t.station, t.stuck.as_deref()), ("landing", Some("Land stopped")));
+        assert_eq!((t.station, t.stuck.as_deref()), ("review", Some("Land stopped")));
         assert!(t.reached.contains_key("needs"));
         let t = track_of(&issue("In Review"), &with(&[("submit", "passed; ready to land"), ("issue_moved", "In Progress → In Review"), ("land_failed", "Land stopped")]), 0);
-        assert_eq!((t.station, t.stuck.as_deref()), ("landing", Some("Land stopped")));
+        assert_eq!((t.station, t.stuck.as_deref()), ("review", Some("Land stopped")));
         let t = track_of(&issue("In Review"), &with(&[("land_failed", ""), ("status", ""), ("gate_passed", ""), ("review_started", ""), ("submit", "passed"), ("issue_moved", "In Progress → In Review")]), 0);
         assert_eq!(t.stuck, None);
     }

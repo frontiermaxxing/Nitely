@@ -552,7 +552,11 @@ fn build(config: &Config, db: &Db, git_state: &GitState) -> Result<Board> {
         .collect();
     let needs_me_issues = issues
         .iter()
-        .filter(|i| (i.needs_human() || (i.is_humans() && i.is_open() && i.state != "Backlog")) && !on_board.contains(i.key.as_str()))
+        .filter(|i| {
+            let stopped = i.track.stuck.as_deref() == Some("Land stopped");
+            (stopped || i.needs_human() || (i.is_humans() && i.is_open() && i.state != "Backlog"))
+                && !on_board.contains(i.key.as_str())
+        })
         .cloned()
         .collect();
 

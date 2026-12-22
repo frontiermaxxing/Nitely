@@ -162,6 +162,7 @@ export function computeTrack(issue: IssueRecord, timeline?: TimelineEntry[], rev
         reach("gate", e.ts);
         break;
       case "gate_failed":
+        landFailed = false;
         gateFailed = true;
         reach("gate", e.ts);
         break;
@@ -174,6 +175,7 @@ export function computeTrack(issue: IssueRecord, timeline?: TimelineEntry[], rev
         reviewFailed = true;
         break;
       case "submit": {
+        landFailed = false;
         // A submit note means the submit got past the review (or skipped it), so an earlier
         // review that did not finish no longer holds the issue.
         reviewFailed = false;
@@ -193,11 +195,13 @@ export function computeTrack(issue: IssueRecord, timeline?: TimelineEntry[], rev
         openAsks++;
         break;
       case "answer":
+      case "ask_closed":
         openAsks = Math.max(0, openAsks - 1);
         break;
       case "land_failed":
         landFailed = true;
-        reach("landing", e.ts);
+        track.reached.landing ??= e.ts;
+        restart(issue.state === "In Progress" ? "working" : "review", e.ts);
         break;
       case "landed":
         landFailed = false;
@@ -236,10 +240,10 @@ export function computeTrack(issue: IssueRecord, timeline?: TimelineEntry[], rev
   track.rounds = Math.max(rounds, reviews?.filter((r) => r.verdict === "changes").length ?? 0);
   track.asking = openAsks > 0;
   const open = track.station !== "done";
-  // A stopped land keeps the issue's state (often In Review), but the work is at Landing.
-  if (open && landFailed) track.station = "landing";
+  const stopped = landFailed && ["working", "review", "landing"].includes(track.station);
+  if (stopped && track.station === "landing") track.station = "review";
   track.since = track.station === current ? since : (arrived[track.station] ?? track.reached[track.station]);
-  if (open && landFailed) track.stuck = "Land stopped";
+  if (stopped) track.stuck = "Land stopped";
   // A resubmit can fail without moving the issue, so these hold at whatever station it shows.
   else if (open && gateFailed) track.stuck = "Gate failed";
   else if (open && pushFailed) track.stuck = "Push failed";

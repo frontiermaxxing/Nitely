@@ -70,7 +70,7 @@ Todo → Started → Working → Gate → Review → Needs you → Landing → D
 | Gate      | `gate_passed` or `gate_failed`                             | agent      |
 | Review    | `review_started`; state In Review                          | agent      |
 | Needs you | state Needs You (only when the playbook wants a human)     | human      |
-| Landing   | state Approved, `land_failed` or `landed`                  | agent      |
+| Landing   | state Approved or an active retry. Failed attempts remain in history | agent |
 | Done      | `landed`; state Done                                       | done       |
 
 Branches off the track:
@@ -223,7 +223,7 @@ needs you, and the action in place. The first decision is open until you pick an
 | Goal plan | an issue carrying a pending `propose_goal` | who drafted it from which sentence; the goal's title, outcome and date as fields, and its issues as a checklist with their blockers | Approve and file N (after edits and leaving items out), Reject… with a reason |
 | Conflict     | a worktree with a rebase stopped on a conflict        | the rebase and its base   | Open the worktree |
 | Waiting      | an agent session waiting for input in its terminal   | what it asks              | Open the worktree |
-| Land stopped | the track is stuck at Landing and no agent is working | why the land stopped      | Open the worktree, Send back to Todo |
+| Land stopped | a failed land returns to Review or Working and no agent is working | why the land stopped      | Open the worktree, Send back to Todo |
 
 A playbook change is an Approval underneath (`crates/nitely-core/src/proposals.rs`): approving its
 issue applies the change and closes it: to the playbook Nitely keeps, or, when the repo commits its

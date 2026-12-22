@@ -9,6 +9,7 @@ import {
   APPROVALS,
   askPlaces,
   decisionsOf,
+  landRecovery,
   detailFingerprints,
   detailsToRead,
   findingsLeft,
@@ -795,11 +796,11 @@ function DecisionDetail(props: {
           </div>
         )}
         {d.kind === "approve" && issue && issue.origin !== "nitely" && <span className="muted small">In {originName(issue.origin)}. Act on it there.</span>}
-        {!resolved && (d.kind === "conflict" || d.kind === "input" || d.kind === "land") && folderOf(d) && (
+        {!resolved && (d.kind === "land" || ((d.kind === "conflict" || d.kind === "input") && folderOf(d))) && (
           <div className="actions">
-            <button className="btn primary" onClick={() => reveal(folderOf(d)!)}>
+            {folderOf(d) && <button className="btn primary" onClick={() => reveal(folderOf(d)!)}>
               {d.row ? "Open the worktree" : "Open the folder"}
-            </button>
+            </button>}
             {d.kind === "land" && issue && (
               <button className="btn" disabled={busy} onClick={() => move("Todo")}>
                 Send back to Todo
@@ -1132,7 +1133,7 @@ function Body(props: { decision: Decision; detail?: IssueDetail; integration: st
         <>
           <p className="decision-matter">{what ? `${capital(what)}.` : "The land stopped."}</p>
           <p className="decision-why">
-            {agent && <AgentMark vendor={agent} state={live} size={14} />} No agent is working on it now
+            {landRecovery(what, row ?? null)}
             {row?.state && <span className="decision-branch">{branchLine(row.state, props.integration)}</span>}
           </p>
         </>

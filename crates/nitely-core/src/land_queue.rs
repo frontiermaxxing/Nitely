@@ -1259,6 +1259,25 @@ reason = "billing"
     }
 
     #[test]
+    fn failed_land_is_active_again_only_while_a_retry_has_a_live_worker() {
+        let mut f = fixture();
+        let (key, _) = f.submitted("Retry a failed land", &[("retry.txt", "retry")]);
+        f.db.log_event(&f.actor, Some(&key), None, "land_failed", "Land stopped: gate failed").unwrap();
+        let id = enqueue(&f.db, &f.repo, &key, &f.opts(), &f.actor).unwrap();
+        f.db.conn.execute("UPDATE land_queue SET state = 'running' WHERE id = ?1", [id]).unwrap();
+        let track = || f.db.issue(&key).unwrap().unwrap().track;
+        assert_eq!(track().stuck.as_deref(), Some("Land stopped"));
+        let lock = land::lock_path(&f.repo).unwrap();
+        std::fs::write(&lock, format!("{key} pid {} since 2026-10-18T12:00:00Z\n", std::process::id())).unwrap();
+        assert_eq!(track().station, "landing");
+        assert_eq!(track().stuck, None);
+        let listed = f.db.list_issues(Some("NIT"), false).unwrap();
+        assert_eq!(listed.iter().find(|i| i.key == key).unwrap().track, track());
+        std::fs::remove_file(lock).unwrap();
+        assert_eq!(track().station, "review");
+    }
+
+    #[test]
     fn queued_mode_change_routes_individually() {
         use crate::project_modes::{Mode, Options};
         let mut f = fixture();

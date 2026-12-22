@@ -1155,7 +1155,7 @@ fn decisions(db: &crate::Db) -> std::result::Result<(Value, std::collections::Ha
     for i in db.list_issues(None, false)? {
         if i.state != "Needs You" {
             let own_work = i.owner == "human" && !matches!(i.state_type.as_str(), "completed" | "canceled") && i.state != "Backlog";
-            let stopped_land = i.track.station == "landing" && i.track.stuck.is_some();
+            let stopped_land = i.track.stuck.as_deref() == Some("Land stopped");
             if own_work || stopped_land {
                 at_pc.insert(i.key.to_uppercase());
             }

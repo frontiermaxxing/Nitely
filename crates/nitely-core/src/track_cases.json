@@ -87,18 +87,36 @@
       "expect": { "station": "review", "stuck": "Gate failed" }
     },
     {
-      "name": "a stopped land is stuck at Landing after approval",
+      "name": "a stopped land retains approval but leaves Landing",
       "state": "Approved",
       "base": true,
       "events": [["submit", "Review by codex passed; waits for a human."], ["issue_moved", "In Progress → Needs You"], ["issue_moved", "Needs You → Approved", "human"], ["land_failed", "Land stopped: rebase conflict"]],
-      "expect": { "station": "landing", "stuck": "Land stopped", "reached": ["needs", "landing"] }
+      "expect": { "station": "review", "stuck": "Land stopped", "reached": ["needs", "landing"] }
     },
     {
-      "name": "a stopped land is at Landing even when the issue stays In Review",
+      "name": "a stopped land returns to Review without losing the failed attempt",
       "state": "In Review",
       "base": true,
       "events": [["submit", "Review by codex passed; ready to land."], ["issue_moved", "In Progress → In Review"], ["land_failed", "Land stopped"]],
-      "expect": { "station": "landing", "stuck": "Land stopped", "skipped": ["needs"] }
+      "expect": { "station": "review", "stuck": "Land stopped", "skipped": ["needs"] }
+    },
+    {
+      "name": "an aborted rebase and a handoff are not a live land",
+      "state": "In Progress",
+      "events": [["land_failed", "Land stopped: rebase conflict"], ["handoff", "Aborted"]],
+      "expect": { "station": "working", "stuck": "Land stopped", "since": 1, "reached": ["landing"] }
+    },
+    {
+      "name": "a new gate failure replaces the prior stopped attempt",
+      "state": "In Review",
+      "events": [["land_failed", "Land stopped"], ["gate_failed", "tests failed"]],
+      "expect": { "station": "review", "stuck": "Gate failed" }
+    },
+    {
+      "name": "a stopped land cannot displace a pending decision",
+      "state": "Needs You",
+      "events": [["land_failed", "Land stopped"]],
+      "expect": { "station": "needs", "stuck": null }
     },
     {
       "name": "recovery after a stopped land clears it",

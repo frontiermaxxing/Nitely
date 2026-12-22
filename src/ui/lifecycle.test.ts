@@ -82,7 +82,7 @@ test("the shared cases file has the cases NIT-34 asked for", () => {
   for (const name of [
     "changes asked goes back to Working",
     "a second review is at Review",
-    "a stopped land is at Landing even when the issue stays In Review",
+    "a stopped land returns to Review without losing the failed attempt",
     "recovery after a stopped land clears it",
     "a move with evidence reaches Done",
     "a failed resubmit while In Review is stuck at Review",

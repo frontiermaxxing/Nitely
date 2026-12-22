@@ -185,16 +185,25 @@ export function decisionsOf(board: Board, details: Map<string, IssueDetail>, now
     const issue = a.issue ?? issueOf(a.issue_key);
     out.push({ id: `input-${a.session.id}`, kind: "input", issue, row, session: a.session, folder: a.worktree ?? a.session.cwd, repo: a.repo, ask: null, since: a.session.last_seen_at, urgency: urgencyOf(issue) });
   }
-  // A land that stopped, with no agent working on it any more, is the human's to unstick.
-  for (const { repo, row } of rows) {
-    if (!row.issue || row.state?.rebase_in_progress || row.session?.state === "waiting") continue;
-    // The backend sends each issue's track; the preview's issues need their details for it.
-    const detail = details.get(row.issue.key);
-    const track = detail ? trackOf(detail.issue, detail.timeline, detail.reviews) : row.issue.track;
-    if (!track || track.station !== "landing" || track.stuck !== "Land stopped") continue;
-    if (livenessOf(row.session, now) === "working") continue;
+  // A branch can disappear before landing finishes. Surface its failure
+  // once, unless a question, active session or conflict already owns it.
+  const busy = new Set(out.map((d) => d.issue?.key ?? d.ask?.issue_key));
+  for (const { row } of rows) {
+    if (row.state?.rebase_in_progress || row.session?.state === "waiting" || livenessOf(row.session, now) === "working")
+      busy.add(row.issue?.key);
+  }
+  for (const a of board.agents ?? []) {
+    if (livenessOf(a.session, now) === "working") busy.add(a.issue_key);
+  }
+  for (const [key, listed] of known) {
+    if (busy.has(key)) continue;
+    const detail = details.get(key);
+    const issue = detail?.issue ?? listed;
+    const track = trackOf(issue, detail?.timeline, detail?.reviews);
+    if (track.stuck !== "Land stopped" || track.closed || track.station === "done") continue;
     const stopped = detail?.timeline.filter((e) => e.kind === "land_failed").pop();
-    out.push({ id: `land-${row.issue.key}`, kind: "land", issue: detail?.issue ?? row.issue, row, repo, ask: null, since: stopped?.ts ?? now, urgency: urgencyOf(detail?.issue ?? row.issue) });
+    const at = rowOf(key);
+    out.push({ id: "land-" + key, kind: "land", issue, row: at?.row ?? null, repo: at?.repo ?? null, ask: null, since: stopped?.ts ?? track.since ?? parseTs(issue.updated_at), urgency: urgencyOf(issue) });
   }
 
   return out.map(withProject).sort(byUrgency);
@@ -418,4 +427,15 @@ export function trackAfter(track: Track, move: Move, now: number): Track {
       // Applying ends at Done or, for a committed playbook, back at Todo: the backend says which.
       return { ...track, asking: false, stuck: null };
   }
+}
+
+/** Guidance only. The issue stays open until someone verifies the outcome. */
+export function landRecovery(reason: string, row: TaskRow | null): string {
+  if (/rebase.*conflict|conflict.*rebase/i.test(reason)) return "Reconcile the conflicting changes and test the result before retrying.";
+  if (/no local branch|branch .*not found|missing branch/i.test(reason)) return "Check the integration history for the reviewed change before recreating a branch.";
+  if (row?.branch && !row.is_main && row.state?.ahead === 0 && !row.state.dirty_files && !row.error)
+    return "This branch has no outstanding commits. Verify what reached integration before closing the issue.";
+  if (/changed since.*review|review.*stale/i.test(reason)) return "Compare the reviewed and current changes. Resubmit if the patch changed.";
+  if (/gate failed|test failed/i.test(reason)) return "Check the failed command and rerun it on the corrected change.";
+  return "Check the last attempt and the integration branch before retrying.";
 }
