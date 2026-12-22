@@ -197,6 +197,13 @@ affected-tests map, protected, human and blocked paths, review focus and the rev
   first when the branch is behind. A conflict or failed checks turns the branch red, files the fix
   on the goal and notes the item that last touched the files. A red branch takes only the item that
   contains the main that turned it red; that land turns it green.
+- **Repair cards (NIT-810).** Each card filed for a red goal branch is linked to the failures it
+  stands for: the goal branch's head, the main commit and what failed (`goal_repair.rs`). When the
+  branch turns green by a later merge, a fast-forward or another item's land, a card nobody claimed,
+  branched for or changed is closed as Done, with both heads and the recovered head as evidence, if
+  the recovered head holds them all. Any other card stays open with why on its timeline, and the
+  same failure coming back (the same conflicting files, or the same failed tests) reuses it instead
+  of filing a second. A card filed before this was linked to nothing, so it always stays open.
 - **Checkpoint.** A checkpoint is an issue on the goal whose branch starts at the goal branch's
   head. One is filed by itself when `--items` items are waiting or the oldest has waited a day, and
   the coordinator opens one for a coherent slice with `nitely goal checkpoint <id>` (MCP

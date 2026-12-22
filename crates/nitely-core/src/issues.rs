@@ -573,6 +573,57 @@ fn insert_issue(tx: &rusqlite::Connection, c: &CheckedIssue, blockers: &[String]
     Ok(key)
 }
 
+/// The writes of a move `Db::check_move` allows, inside the caller's transaction: the state, its
+/// event, and what closing the issue does to its open questions and to what waited on it.
+pub(crate) fn write_move(tx: &rusqlite::Connection, issue: &IssueRecord, state: &str, state_type: &str, evidence: Option<&str>, reason: Option<&str>, actor: &Actor) -> Result<()> {
+    let ts = now();
+    let summary = match (evidence, reason) {
+        (Some(e), _) => format!("{} → {state}: {e}", issue.state),
+        (None, Some(r)) => format!("{} → {state}: {r}", issue.state),
+        _ => format!("{} → {state}", issue.state),
+    };
+    tx.execute(
+        "UPDATE issue SET state = ?2, state_type = ?3, updated_at = ?4,
+           evidence = CASE WHEN ?5 IS NULL THEN evidence ELSE ?5 END,
+           claimed_by = CASE WHEN ?2 IN ('In Progress', 'In Review') THEN claimed_by ELSE NULL END,
+           claimed_at = CASE WHEN ?2 IN ('In Progress', 'In Review') THEN claimed_at ELSE NULL END
+         WHERE key = ?1",
+        params![issue.key, state, state_type, iso(ts), evidence],
+    )?;
+    tx.execute(
+        "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, ?2, ?3, 'issue_moved', ?4)",
+        params![ts, actor.id(), issue.key, summary],
+    )?;
+    // An open question about work that just closed has nothing left to decide: it closes too,
+    // so the Inbox and the phone never ask about finished work.
+    if issue.is_open() && matches!(state_type, "completed" | "canceled") {
+        let why = format!("closed with {} ({state})", issue.key);
+        let open: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, question FROM ask WHERE issue_key = ?1 COLLATE NOCASE AND answer IS NULL AND closed IS NULL")?;
+            let rows = stmt.query_map([&issue.key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, question) in open {
+            tx.execute("UPDATE ask SET closed = ?2 WHERE id = ?1", params![id, why])?;
+            tx.execute(
+                "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, ?2, ?3, 'ask_closed', ?4)",
+                params![ts, actor.id(), issue.key, format!("Closed with the issue, unanswered: {question}")],
+            )?;
+        }
+    }
+    // Closing a blocker readies the issues that waited only on it.
+    if issue.is_open() && matches!(state_type, "completed" | "canceled") {
+        let deps = Deps::load(tx)?;
+        for waiting in issue.blocks.iter().filter(|k| deps.blocked_by(k).is_empty()) {
+            tx.execute(
+                "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, ?2, ?3, 'unblocked', ?4)",
+                params![ts, actor.id(), waiting, format!("Ready: {} is {state}", issue.key)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 const ISSUE_COLUMNS: &str = "key, origin, project, title, body, url, state, state_type, kind, source,
     priority, labels, evidence, claimed_by, created_at, updated_at, owner, goal,
     review_level, review_level_by, review_level_source, review_level_at";
@@ -907,6 +958,12 @@ impl Db {
     // ----- issues -----
 
     pub fn create_issue(&mut self, new: &NewIssue, actor: &Actor) -> Result<IssueRecord> {
+        self.create_issue_with(new, actor, |_, _| Ok(()))
+    }
+
+    /// `create_issue`, with `also` run on the new key in the same transaction: an issue Nitely files
+    /// is never there without the record that says what it is for.
+    pub(crate) fn create_issue_with(&mut self, new: &NewIssue, actor: &Actor, also: impl FnOnce(&rusqlite::Connection, &str) -> Result<()>) -> Result<IssueRecord> {
         let checked = self.check_new(new)?;
         let blockers = self.native_blockers(&new.blocked_by)?;
         if !new.allow_similar {
@@ -918,6 +975,7 @@ impl Db {
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = insert_issue(&tx, &checked, &blockers, now(), actor)?;
+        also(&tx, &key)?;
         tx.commit()?;
         self.issue(&key)?.context("issue vanished after insert")
     }
@@ -1475,52 +1533,8 @@ impl Db {
         let evidence = evidence.map(str::trim).filter(|e| !e.is_empty());
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
 
-        let ts = now();
-        let summary = match (evidence, reason) {
-            (Some(e), _) => format!("{} → {state}: {e}", issue.state),
-            (None, Some(r)) => format!("{} → {state}: {r}", issue.state),
-            _ => format!("{} → {state}", issue.state),
-        };
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "UPDATE issue SET state = ?2, state_type = ?3, updated_at = ?4,
-               evidence = CASE WHEN ?5 IS NULL THEN evidence ELSE ?5 END,
-               claimed_by = CASE WHEN ?2 IN ('In Progress', 'In Review') THEN claimed_by ELSE NULL END,
-               claimed_at = CASE WHEN ?2 IN ('In Progress', 'In Review') THEN claimed_at ELSE NULL END
-             WHERE key = ?1",
-            params![issue.key, state, state_type, iso(ts), evidence],
-        )?;
-        tx.execute(
-            "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, ?2, ?3, 'issue_moved', ?4)",
-            params![ts, actor.id(), issue.key, summary],
-        )?;
-        // An open question about work that just closed has nothing left to decide: it closes too,
-        // so the Inbox and the phone never ask about finished work.
-        if issue.is_open() && matches!(state_type, "completed" | "canceled") {
-            let why = format!("closed with {} ({state})", issue.key);
-            let open: Vec<(i64, String)> = {
-                let mut stmt = tx.prepare("SELECT id, question FROM ask WHERE issue_key = ?1 COLLATE NOCASE AND answer IS NULL AND closed IS NULL")?;
-                let rows = stmt.query_map([&issue.key], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                rows.collect::<rusqlite::Result<_>>()?
-            };
-            for (id, question) in open {
-                tx.execute("UPDATE ask SET closed = ?2 WHERE id = ?1", params![id, why])?;
-                tx.execute(
-                    "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, ?2, ?3, 'ask_closed', ?4)",
-                    params![ts, actor.id(), issue.key, format!("Closed with the issue, unanswered: {question}")],
-                )?;
-            }
-        }
-        // Closing a blocker readies the issues that waited only on it.
-        if issue.is_open() && matches!(state_type, "completed" | "canceled") {
-            let deps = Deps::load(&tx)?;
-            for waiting in issue.blocks.iter().filter(|k| deps.blocked_by(k).is_empty()) {
-                tx.execute(
-                    "INSERT INTO event (ts, actor, issue_key, type, summary) VALUES (?1, ?2, ?3, 'unblocked', ?4)",
-                    params![ts, actor.id(), waiting, format!("Ready: {} is {state}", issue.key)],
-                )?;
-            }
-        }
+        write_move(&tx, &issue, state, state_type, evidence, reason, actor)?;
         tx.commit()?;
         // Its goal's last issue closing finishes the goal (NIT-611).
         if let (true, Some(goal)) = (issue.is_open() && matches!(state_type, "completed" | "canceled"), issue.goal) {

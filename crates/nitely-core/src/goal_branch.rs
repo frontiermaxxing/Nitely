@@ -23,6 +23,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 use crate::db::{now, Db};
+use crate::goal_repair;
 use crate::issues::{Actor, IssueRecord, NewIssue};
 use crate::playbook::{self, git, git_remote, GateResult, Playbook};
 
@@ -331,11 +332,6 @@ impl Db {
             reviews,
         }))
     }
-
-    fn set_green(&self, goal: i64) -> Result<()> {
-        self.conn.execute("UPDATE goal_branch SET state = 'green', red_reason = NULL, red_main = NULL, red_issue = NULL WHERE goal_id = ?1", [goal])?;
-        Ok(())
-    }
 }
 
 /// The items of a branch adopted with work on it already (landed by hand): its first-parent
@@ -410,11 +406,11 @@ fn rev(dir: &Path, name: &str) -> Result<String> {
     Ok(git(dir, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")])?.trim().to_string())
 }
 
-fn is_ancestor(root: &Path, a: &str, b: &str) -> bool {
+pub(crate) fn is_ancestor(root: &Path, a: &str, b: &str) -> bool {
     git(root, &["merge-base", "--is-ancestor", a, b]).is_ok()
 }
 
-fn short(sha: &str) -> &str {
+pub(crate) fn short(sha: &str) -> &str {
     &sha[..sha.len().min(9)]
 }
 
@@ -764,22 +760,28 @@ pub(crate) fn item_gate(db: &Db, root: &Path, worktree: &Path, key: Option<&str>
 
 /// Records what an item landed on its goal branch, and opens the goal's checkpoint when one is due
 /// and none is open.
-pub(crate) fn item_landed(db: &mut Db, gb: &GoalBranch, key: &str, from: &str, to: &str, actor: &Actor) -> Result<Option<String>> {
+pub(crate) fn item_landed(db: &mut Db, root: &Path, gb: &GoalBranch, key: &str, from: &str, to: &str, actor: &Actor) -> Result<Option<String>> {
     db.conn.execute(
         "INSERT INTO goal_branch_item (goal_id, issue_key, from_sha, to_sha, landed_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![gb.goal, key, from, to, now()],
     )?;
     if gb.state == "red" && gb.red_main.as_deref().is_some_and(|m| !m.is_empty()) {
         // It got here only because it contains the main that turned the branch red.
-        db.set_green(gb.goal)?;
+        goal_repair::recovered(db, root, gb, to, &format!("{key} landed with main merged in"), Some(key), actor)?;
         db.log_event(actor, Some(key), None, "goal_branch", &format!("{} is green again: {key} brought main in", gb.branch))?;
     }
+    file_due(db, gb, key, to, actor)
+}
+
+/// Opens the goal's checkpoint at `head` when one is due and none is open, and says so. `key`: the
+/// item landing, which is not left open work.
+fn file_due(db: &mut Db, gb: &GoalBranch, key: &str, head: &str, actor: &Actor) -> Result<Option<String>> {
     if db.open_checkpoint(gb.goal)?.is_some() {
         return Ok(None);
     }
     let waiting = db.goal_items_waiting(gb.goal)?;
     let Some(why) = due(gb, &waiting, now(), db.goal_open_items(gb.goal, key)?) else { return Ok(None) };
-    let cp = open_checkpoint(db, gb, to, actor)?;
+    let cp = open_checkpoint(db, gb, head, actor)?;
     Ok(Some(format!("{why}, so {} is filed to land it into main: start_task, submit and land it", cp.issue)))
 }
 
@@ -911,17 +913,22 @@ pub(crate) fn merge_main(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranc
     let local = format!("refs/heads/{}", gb.branch);
     let head = rev(root, &local)?;
     if is_ancestor(root, &main, &head) {
+        // A run that stopped after moving the branch and before recording it.
+        if let Some(passed) = goal_repair::interrupted(db, root, gb, &head)? {
+            recover(db, root, gb, &passed, &format!("{base} was merged in at {} and passed", short(&passed)), actor)?;
+        }
         return Ok(Flow::Current);
     }
     if gb.state == "red" && gb.red_main.as_deref() == Some(main.as_str()) {
         return Ok(Flow::Red(gb.red_reason.clone().unwrap_or_default()));
     }
     if is_ancestor(root, &head, &main) {
+        goal_repair::passed(db, gb, &main)?;
         if let Some(warning) = advance(root, gb, &head, &main)? {
             db.log_event(actor, None, None, "goal_branch", &warning)?;
         }
         if gb.state == "red" {
-            db.set_green(gb.goal)?;
+            recover(db, root, gb, &main, &format!("it moved to {base} at {}, which holds all of it", short(&main)), actor)?;
         }
         return Ok(Flow::FastForwarded(main));
     }
@@ -931,7 +938,8 @@ pub(crate) fn merge_main(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranc
         let conflicts: Vec<String> = git(&wt, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(str::to_string).collect();
         git(&wt, &["merge", "--abort"]).ok();
         let why = if conflicts.is_empty() { format!("merging {base} at {} failed", short(&main)) } else { format!("{base} at {} conflicts in {}", short(&main), conflicts.join(", ")) };
-        turn_red(db, root, gb, &main, &why, &conflicts, actor)?;
+        let signature = goal_repair::conflict_signature(&conflicts);
+        turn_red(db, root, gb, &goal_repair::Failure { goal_head: &head, main: &main, why: &why, signature }, &conflicts, actor)?;
         return Ok(Flow::Red(why));
     }
     submodules_at_head(root, pb, &wt)?;
@@ -940,18 +948,30 @@ pub(crate) fn merge_main(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranc
         let failed = gate.results.iter().find(|r| !r.ok).map(|r| format!(" at `{}`", r.command)).unwrap_or_default();
         let why = format!("item checks failed{failed} after merging {base} at {}", short(&main));
         let named = files_named(&gate);
-        turn_red(db, root, gb, &main, &why, &named, actor)?;
+        let signature = goal_repair::checks_signature(&gate);
+        turn_red(db, root, gb, &goal_repair::Failure { goal_head: &head, main: &main, why: &why, signature }, &named, actor)?;
         return Ok(Flow::Red(why));
     }
     let merged = rev(&wt, "HEAD")?;
+    let checks = gate.skipped.as_ref().map_or("item checks passed".to_string(), |why| format!("item checks did not run ({why})"));
+    goal_repair::passed(db, gb, &merged)?;
     if let Some(warning) = advance(root, gb, &head, &merged)? {
         db.log_event(actor, None, None, "goal_branch", &warning)?;
     }
     if gb.state == "red" {
-        db.set_green(gb.goal)?;
+        recover(db, root, gb, &merged, &format!("{base} at {} merged in and {checks}", short(&main)), actor)?;
     }
-    db.log_event(actor, None, None, "goal_branch", &format!("Merged {base} at {} into {}; item checks passed", short(&main), gb.branch))?;
+    db.log_event(actor, None, None, "goal_branch", &format!("Merged {base} at {} into {}; {checks}", short(&main), gb.branch))?;
     Ok(Flow::Merged(merged))
+}
+
+/// A merge of main made the red goal branch green at `head`: its repair cards are settled, and the
+/// goal is finished when one of them was all it had left.
+fn recover(db: &mut Db, root: &Path, gb: &GoalBranch, head: &str, how: &str, actor: &Actor) -> Result<()> {
+    if !goal_repair::recovered(db, root, gb, head, how, None, actor)?.is_empty() {
+        db.complete_goal_if_finished(gb.goal, actor)?;
+    }
+    Ok(())
 }
 
 /// Paths a failed gate's output names, for finding the item that touched them.
@@ -980,47 +1000,35 @@ fn last_to_touch(db: &Db, root: &Path, goal: i64, files: &[String]) -> Result<Op
 }
 
 /// Turns the goal branch red over `main`, says so on the item that last touched the files, and
-/// files the fix on the goal (once: a red branch already has its issue).
-fn turn_red(db: &mut Db, root: &Path, gb: &GoalBranch, main: &str, why: &str, files: &[String], actor: &Actor) -> Result<()> {
+/// files the fix on the goal (once: a red branch already has its issue, goal_repair.rs).
+fn turn_red(db: &mut Db, root: &Path, gb: &GoalBranch, failure: &goal_repair::Failure, files: &[String], actor: &Actor) -> Result<()> {
     let culprit = last_to_touch(db, root, gb.goal, files)?;
-    let open_fix = gb.red_issue.as_deref().map(|k| db.issue(k)).transpose()?.flatten().filter(|i| i.is_open());
-    let fix = match open_fix {
-        Some(i) => i.key,
-        None => {
-            let project = db.goal(gb.goal)?.map(|g| g.project).context("the goal went missing")?;
-            let by = culprit.as_deref().map(|k| format!(" {k} last changed those files on the goal branch.")).unwrap_or_default();
-            let filed = db.create_issue(
-                &NewIssue {
-                    project,
-                    title: format!("{} cannot take main: {why}", gb.branch),
-                    body: format!(
-                        "Main moved, and merging it into {} {why}.{by} Until this lands, the goal's other items wait.\n\n\
-                         To fix it: start_task this issue (it branches from {}), merge origin/main into it, resolve, commit, and land it. \
-                         An item land that contains main at {} turns {} green again.",
-                        gb.branch,
-                        gb.branch,
-                        short(main),
-                        gb.branch
-                    ),
-                    kind: "bug".into(),
-                    source: source_of(actor),
-                    evidence: why.to_string(),
-                    priority: 2,
-                    allow_similar: true,
-                    goal: Some(gb.goal),
-                    review_level: Some("standard".into()),
-                    review_source: Some("planner".into()),
-                    ..Default::default()
-                },
-                actor,
-            )?;
-            filed.key
-        }
+    let project = db.goal(gb.goal)?.map(|g| g.project).context("the goal went missing")?;
+    let by = culprit.as_deref().map(|k| format!(" {k} last changed those files on the goal branch.")).unwrap_or_default();
+    let (main, why) = (failure.main, failure.why);
+    let filed = NewIssue {
+        project,
+        title: format!("{} cannot take main: {why}", gb.branch),
+        body: format!(
+            "Main moved, and merging it into {} {why}.{by} Until this lands, the goal's other items wait.\n\n\
+             To fix it: start_task this issue (it branches from {}), merge origin/main into it, resolve, commit, and land it. \
+             An item land that contains main at {} turns {} green again. If the branch recovers before anyone starts or changes this card, Nitely closes it.",
+            gb.branch,
+            gb.branch,
+            short(main),
+            gb.branch
+        ),
+        kind: "bug".into(),
+        source: source_of(actor),
+        evidence: why.to_string(),
+        priority: 2,
+        allow_similar: true,
+        goal: Some(gb.goal),
+        review_level: Some("standard".into()),
+        review_source: Some("planner".into()),
+        ..Default::default()
     };
-    db.conn.execute(
-        "UPDATE goal_branch SET state = 'red', red_reason = ?2, red_main = ?3, red_issue = ?4 WHERE goal_id = ?1",
-        params![gb.goal, why, main, fix],
-    )?;
+    let fix = goal_repair::turn_red(db, gb, failure, &filed, actor)?;
     if let Some(k) = culprit.as_ref().filter(|k| db.issue(k).ok().flatten().is_some()) {
         db.add_note(k, &format!("{} cannot take main: {why}. Your change last touched those files there; {fix} is filed to fix it.", gb.branch), "goal_branch", actor)?;
     }
@@ -1045,8 +1053,22 @@ pub fn flow_main_in(db: &mut Db, root: &Path, actor: &Actor) -> Vec<String> {
             Ok(Flow::Red(why)) => out.push(format!("{} is red: {why}", gb.branch)),
             Err(e) => out.push(format!("main was not merged into {}: {e:#}", gb.branch)),
         }
+        // A repair card that closed may have been all that held the next checkpoint back, and no
+        // item land may come to file it.
+        if gb.state == "red" {
+            match due_after_recovery(db, root, &gb, actor) {
+                Ok(said) => out.extend(said),
+                Err(e) => out.push(format!("{}'s next checkpoint was not filed: {e:#}", gb.branch)),
+            }
+        }
     }
     out
+}
+
+fn due_after_recovery(db: &mut Db, root: &Path, gb: &GoalBranch, actor: &Actor) -> Result<Option<String>> {
+    let Some(gb) = db.goal_branch(gb.goal)?.filter(|g| g.state == "green") else { return Ok(None) };
+    let head = rev(root, &format!("refs/heads/{}", gb.branch))?;
+    file_due(db, &gb, "", &head, actor)
 }
 
 /// Before an item lands into its goal branch: main merged in when it moved, and the red branch's
@@ -1685,6 +1707,111 @@ commands = { fake = ["{sh}", "-c", "cat > /dev/null; case \"$(git diff --name-on
         std::fs::remove_dir_all(&f.base).ok();
     }
 
+    /// NIT-810: main moves on and merges cleanly, so the repair card is superseded. An untouched one
+    /// closes with the heads as evidence; one a person wrote on stays, and takes the same failure
+    /// when it comes back; another failure gets its own; and a run that stopped after moving the
+    /// branch is finished by the next.
+    #[test]
+    fn a_recovered_goal_branch_closes_its_untouched_repair_card_and_keeps_the_others() {
+        let mut f = fixture("nitely-goal-repair", false);
+        f.db.enable_goal_branch(f.goal, &f.repo, None, None, &f.actor).unwrap();
+        let pb = Playbook::load(&f.repo).unwrap();
+        let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
+        prepare(&f.db, &f.repo, &pb, &gb, &f.actor).unwrap();
+        // The goal changes a line of shared.txt and adds other.txt.
+        let from = f.head("goal-1").trim().to_string();
+        let wt = work_tree(&f.repo, &pb, f.goal, &from).unwrap();
+        std::fs::write(wt.join("shared.txt"), "one\nTWO from the goal\nthree\n").unwrap();
+        std::fs::write(wt.join("other.txt"), "goal\n").unwrap();
+        sh(&wt, &["add", "."]);
+        sh(&wt, &["commit", "-q", "-m", "goal work"]);
+        advance(&f.repo, &gb, &from, &rev(&wt, "HEAD").unwrap()).unwrap();
+
+        // Main takes `content` in `file` (None: without it), and flows into the goal branch.
+        let main = |f: &mut Fixture, file: &str, content: Option<&str>| {
+            match content {
+                Some(c) => std::fs::write(f.repo.join(file), c).unwrap(),
+                None => std::fs::remove_file(f.repo.join(file)).unwrap(),
+            }
+            sh(&f.repo, &["add", "-A", file]);
+            sh(&f.repo, &["commit", "-q", "-m", "main moves"]);
+            f.head("main").trim().to_string()
+        };
+        let red = |f: &mut Fixture| {
+            flow_main_in(&mut f.db, &f.repo, &f.actor);
+            let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
+            assert_eq!(gb.state, "red");
+            gb.red_issue.unwrap()
+        };
+        let green = |f: &mut Fixture| {
+            let said = flow_main_in(&mut f.db, &f.repo, &f.actor);
+            let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
+            assert_eq!((gb.state.as_str(), gb.red_issue), ("green", None), "{said:?}");
+        };
+        let state = |f: &Fixture, key: &str| f.db.issue(key).unwrap().unwrap().state;
+        const ORIGINAL: &str = "one\ntwo\nthree\n";
+        const CLASH: &str = "one\nTWO from main\nthree\n";
+
+        let goal_head = f.head("goal-1").trim().to_string();
+        let failed_main = main(&mut f, "shared.txt", Some(CLASH));
+        let first = red(&mut f);
+        main(&mut f, "shared.txt", Some(ORIGINAL));
+        green(&mut f);
+        let closed = f.db.issue(&first).unwrap().unwrap();
+        assert_eq!(closed.state, "Done");
+        for sha in [&goal_head, &failed_main, &f.head("goal-1").trim().to_string()] {
+            assert!(closed.evidence.contains(sha.as_str()), "{}", closed.evidence);
+        }
+        let events = f.db.timeline(&first).unwrap().len();
+        green(&mut f);
+        assert_eq!(f.db.timeline(&first).unwrap().len(), events, "settled once");
+
+        // A person wrote on the next card: it stays, and the same conflict comes back to it.
+        main(&mut f, "shared.txt", Some(CLASH));
+        let noted = red(&mut f);
+        assert_ne!(noted, first);
+        f.db.add_note(&noted, "Check the wording with me first", "note", &Actor::Human).unwrap();
+        main(&mut f, "shared.txt", Some(ORIGINAL));
+        green(&mut f);
+        assert_eq!(state(&f, &noted), "Todo");
+        assert!(f.told(&noted, "stays open for review"));
+        main(&mut f, "shared.txt", Some(CLASH));
+        assert_eq!(red(&mut f), noted, "no second card for the same failure");
+        main(&mut f, "shared.txt", Some(ORIGINAL));
+        green(&mut f);
+        assert_eq!(state(&f, &noted), "Todo");
+
+        // Another failure is another card. The run that merges it cleanly stops after moving the
+        // branch; the next closes the card.
+        main(&mut f, "other.txt", Some("main\n"));
+        let other = red(&mut f);
+        assert_ne!(other, noted);
+        main(&mut f, "other.txt", None);
+        let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
+        let head = rev(&f.repo, "goal-1").unwrap();
+        let wt = work_tree(&f.repo, &pb, f.goal, &head).unwrap();
+        sh(&wt, &["merge", "-q", "--no-edit", "main"]);
+        let merged = rev(&wt, "HEAD").unwrap();
+        goal_repair::passed(&f.db, &gb, &merged).unwrap();
+        advance(&f.repo, &gb, &head, &merged).unwrap();
+        green(&mut f);
+        assert_eq!((state(&f, &other).as_str(), state(&f, &noted).as_str()), ("Done", "Todo"));
+
+        // Another item brings main in: its land settles the repair card too.
+        main(&mut f, "other.txt", Some("main again\n"));
+        let superseded = red(&mut f);
+        let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
+        let head = rev(&f.repo, "goal-1").unwrap();
+        let wt = work_tree(&f.repo, &pb, f.goal, &head).unwrap();
+        sh(&wt, &["merge", "-q", "--no-edit", "-X", "ours", "main"]);
+        let to = rev(&wt, "HEAD").unwrap();
+        advance(&f.repo, &gb, &head, &to).unwrap();
+        let item = f.issue("Brings main in", Some(f.goal));
+        item_landed(&mut f.db, &f.repo, &gb, &item, &head, &to, &f.actor).unwrap();
+        assert_eq!((state(&f, &superseded).as_str(), state(&f, &item).as_str()), ("Done", "Todo"), "the item's own land closes the item");
+        std::fs::remove_dir_all(&f.base).ok();
+    }
+
     /// A goal run by hand on a branch of its own (as goal-19 was) becomes a goal branch with its
     /// work as the first checkpoint's items: one per issue its commit subjects name, a commit that
     /// names none going with the item before it.
@@ -1852,7 +1979,7 @@ test_patterns = [\"src/**/*.test.ts\"]
             let to = rev(&wt, "HEAD").unwrap();
             advance(&f.repo, &gb, &from, &to).unwrap();
             let key = f.issue(name, Some(f.goal));
-            item_landed(&mut f.db, &gb, &key, &from, &to, &f.actor).unwrap();
+            item_landed(&mut f.db, &f.repo, &gb, &key, &from, &to, &f.actor).unwrap();
             keys.push(key);
         }
         let (three, bad) = (keys[0].clone(), keys[1].clone());
