@@ -829,6 +829,8 @@ fn open_checkpoint(db: &mut Db, gb: &GoalBranch, head: &str, actor: &Actor) -> R
 /// What `checkpoint` opened: the issue, and its worktree when it was started.
 #[derive(Debug, Clone, Serialize)]
 pub struct Opened {
+    /// The link that opens the goal in the app.
+    pub goal_url: String,
     pub checkpoint: Checkpoint,
     pub items: Vec<String>,
     pub started: Option<playbook::Started>,
@@ -879,7 +881,7 @@ pub fn checkpoint(db: &mut Db, config: &crate::Config, goal: i64, dir: &str, ven
         None => None,
     };
     let cp = db.checkpoint_of_issue(&cp.issue)?.expect("recorded");
-    Ok(Opened { checkpoint: cp, items, started })
+    Ok(Opened { goal_url: crate::links::goal_url(goal), checkpoint: cp, items, started })
 }
 
 /// What merging main into a goal branch did.

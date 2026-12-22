@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "./backend";
 import type { Ask } from "./types";
 import { agentLabel, agentTitle, ago } from "./util";
+import { CopyLink } from "./ui/CopyLink";
 import { Loading } from "./ui";
 import { Markdown } from "./ui/Markdown";
 import { DecideFinding, drafts } from "./Inbox";
@@ -20,7 +21,6 @@ export function AskPanel(props: { id: number; now: number; version: number; onCh
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [copy, setCopy] = useState("Copy link");
   const pending = useRef(false);
   const read = useRef(0);
   const [revision, refresh] = useState(0);
@@ -85,12 +85,7 @@ export function AskPanel(props: { id: number; now: number; version: number; onCh
               {ask?.issue_key && <span>/</span>}
               <span className="mono">ask {props.id}</span>
             </span>
-            <button className="link small" onClick={async () => {
-              try {
-                await navigator.clipboard.writeText("http://127.0.0.1:7423/a/" + props.id);
-                setCopy("Copied");
-              } catch { setCopy("Unable to copy"); }
-            }}>{copy}</button>
+            <CopyLink className="small" url={"http://127.0.0.1:7423/a/" + props.id} />
             <button className="btn ghost" onClick={props.onClose} title="Close (Esc)">
               ✕
             </button>

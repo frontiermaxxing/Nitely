@@ -44,7 +44,7 @@ Approving and answering asks happen only in the app, never through the CLI or MC
 ## Issue links
 
 Agents link issues as `http://127.0.0.1:7423/i/APP-14`, which opens the issue in Nitely from a chat,
-a pull request or a browser. The first connect also sets up a small listener that starts when you
+a pull request or a browser. `/a/69` opens an ask and `/g/27` a goal, on its project's page. The first connect also sets up a small listener that starts when you
 log in, with no window, so those links open even when Nitely is closed: it owns 127.0.0.1:7423, hands
 each link to the app when it runs, and starts the app with the link when it does not. It only ever
 opens a view, answers loopback only, and needs no admin rights, because it is one of your own login

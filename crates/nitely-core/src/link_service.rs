@@ -369,7 +369,7 @@ fn forget_cached() {
     *REGISTERED.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
-/// Opens `nitely://issue/KEY` (or `nitely://ask/N`) the way the OS opens any link: in the running
+/// Opens `nitely://issue/KEY` (or `nitely://ask/N`, `nitely://goal/N`) the way the OS opens any link: in the running
 /// app, or by starting it.
 pub fn open_in_app(target: &crate::links::Target) {
     let url = target.app_link();

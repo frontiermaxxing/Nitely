@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "./backend";
 import type { GoalDetail, GoalRisk } from "./types";
 import { crewOnGoal, finishLine, goalBranchLine, goalCounts, goalOrder, goalWorkFinished, showGoal, riskTone, targetLine } from "./goals";
-import { IssueToken, Meter, Switch } from "./ui";
+import { goalUrl } from "./goalToken";
+import { CopyLink, IssueToken, Meter, Switch } from "./ui";
 import { ProjectFocus } from "./ProjectFocus";
 import "./goal-rows.css";
 
@@ -29,7 +30,8 @@ export function GoalRows(props: { project?: string; version: number; onOpenIssue
     return () => {
       live = false;
     };
-  }, [props.project, props.version, reordered]);
+    // Read again for each request to show a goal: one a link names may be newer than this list.
+  }, [props.project, props.version, reordered, props.focus?.at]);
 
   const reopen = (id: number) => {
     invoke("goal_state", { id, state: "active" })
@@ -131,6 +133,8 @@ export function GoalRow(props: { detail: GoalDetail; showProject?: boolean; focu
         <span className="goal-title" title={goal.outcome}>
           {goal.title}
         </span>
+        <span className="mono goal-id">goal {goal.id}</span>
+        <CopyLink className="goal-first" url={goal.url ?? goalUrl(goal.id)} title={`Copy a link that opens goal ${goal.id} in Nitely`} />
         {goal.state === "active" && goalWorkFinished(goal) && <span className="goal-state" title="All cards are finished; the goal outcome is still active.">Cards finished</span>}
         {goal.state !== "active" && <span className="goal-state">{goal.state === "done" ? "Completed" : "Dropped"}</span>}
         {props.onReopen && (

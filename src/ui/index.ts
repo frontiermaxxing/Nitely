@@ -7,6 +7,7 @@ export { setAgentIcons } from "./agentIcons";
 export { Loading } from "./Loading";
 export { AheadBehind } from "./AheadBehind";
 export { CHECKS_LABEL, ChecksMark } from "./ChecksMark";
+export { CopyLink } from "./CopyLink";
 export { CountBadge } from "./CountBadge";
 export { EmptyState } from "./EmptyState";
 export { EVENT_LABEL, EventMark } from "./EventMark";

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { ApprovalNotice, UpdateLine, useUpdateStatus } from "./Update";
 import { invoke, isLive, isPreview, listen } from "./backend";
-import type { AgentPlan, Board, Project, Tool } from "./types";
+import type { AgentPlan, Board, Goal, Project, Tool } from "./types";
 import { AgentSetup, pendingChanges, setupErrors } from "./Agents";
 import { Inbox, storeInboxProject, storedInboxProject, useDecisionDetails } from "./Inbox";
 import { decisionsOf, projectCounts, projectOf, type Decision } from "./decisions";
@@ -14,6 +14,7 @@ import { Performance } from "./Performance";
 import { Leaderboard, useProfile } from "./leaderboard";
 import { ProjectPage, isProjectTab, type ProjectTab } from "./Project";
 import type { GoalFocus } from "./GoalRows";
+import { goalIdOf, goalInQuery } from "./goalToken";
 import { IssuePanel } from "./IssuePanel";
 import { AskPanel, askIdOf } from "./AskPanel";
 import { AddProject } from "./AddProject";
@@ -59,7 +60,8 @@ export type View =
   | { kind: "kit" };
 
 // The view and the open issue live in the URL hash (`#now`, `#project/NIT/board`, `#inbox@NIT-12`,
-// `#inbox?project=NIT`), so a reload keeps them and the browser preview can open any screen directly.
+// `#inbox?project=NIT`, `#project/NIT?goal=2`), so a reload keeps them and the browser preview can
+// open any screen directly.
 function fromHash(hash: string): { view: View; issue: string | null } {
   let raw = hash.replace(/^#\/?/, "");
   try {
@@ -75,9 +77,10 @@ function fromHash(hash: string): { view: View; issue: string | null } {
   // Settings held them: old links still land on them.
   const named = kind === "overview" ? "pulse" : kind;
   const moved: Record<string, SettingsSection> = { phone: "phone", network: "machines" };
+  const goal = goalInQuery(query);
   const view: View =
     kind === "project" && key
-      ? { kind: "project", key: key.toUpperCase(), ...(isProjectTab(tab) ? { tab } : {}) }
+      ? { kind: "project", key: key.toUpperCase(), ...(isProjectTab(tab) ? { tab } : {}), ...(goal !== null ? { goal: { id: goal, at: Date.now() } } : {}) }
       : kind === "settings"
         ? { kind: "settings", ...(isSettingsSection(key) ? { section: key, ...(key === "crew" && tab ? { project: tab.toUpperCase() } : {}) } : {}) }
         : kind === "setup"
@@ -95,7 +98,7 @@ function fromHash(hash: string): { view: View; issue: string | null } {
 function toHash(view: View, issue: string | null): string {
   const path =
     view.kind === "project"
-      ? `project/${view.key}${view.tab ? `/${view.tab}` : ""}`
+      ? `project/${view.key}${view.tab ? `/${view.tab}` : ""}${view.goal ? `?goal=${view.goal.id}` : ""}`
       : view.kind === "settings"
         ? `settings${view.section ? `/${view.section}${view.project ? `/${view.project}` : ""}` : ""}`
         : view.kind === "setup"
@@ -124,6 +127,34 @@ export function App() {
   const [view, setViewState] = useState<View>(() => withInboxProject(fromHash(location.hash).view));
   const setView = useCallback((v: View) => setViewState(withInboxProject(v)), []);
   const [openIssue, setOpenIssue] = useState<string | null>(() => fromHash(location.hash).issue);
+  // A goal's link, wherever it was opened (the OS, loopback, a click in any text): its project's
+  // page, on that goal. Looked up first, since the link names no project. Only opens a view.
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const linkOpened = useRef(false);
+  const showGoal = useCallback((project: string, goal: number) => {
+    setOpenIssue(null);
+    // Stamped, so opening the same goal again scrolls to it again.
+    setView({ kind: "project", key: project, goal: { id: goal, at: Date.now() } });
+  }, [setView]);
+  const openGoal = goalIdOf(openIssue);
+  useEffect(() => {
+    if (openIssue) setLinkError(null);
+    if (openGoal === null) return;
+    linkOpened.current = true;
+    let live = true;
+    const failed = (why: string) => {
+      if (!live) return;
+      setOpenIssue(null);
+      setLinkError(why);
+    };
+    invoke<Goal | null>("goal_by_id", { id: openGoal }).then(
+      (g) => (g ? live && showGoal(g.project, g.id) : failed(`There is no goal ${openGoal} in Nitely on this computer.`)),
+      (e) => failed(`Could not open goal ${openGoal}: ${e}`),
+    );
+    return () => {
+      live = false;
+    };
+  }, [openIssue, openGoal, showGoal]);
   const [palette, setPalette] = useState(false);
   const leaderboardProfile = useProfile();
   const openPalette = useCallback(() => setPalette(true), []);
@@ -235,8 +266,9 @@ export function App() {
     };
   }, [refresh, changedOutside]);
 
-  // A nitely://issue/KEY link opens that issue's panel: one that started the app is waiting in the
-  // backend (opened_link), later ones arrive as events while the app runs.
+  // A nitely://issue/KEY link opens that issue's panel, an ask's or a goal's link its own view: one
+  // that started the app is waiting in the backend (opened_link), later ones arrive as events while
+  // the app runs.
   useEffect(() => {
     let live = true;
     const unlisten = listen<string>(OPEN_ISSUE_EVENT, (e) => {
@@ -304,7 +336,8 @@ export function App() {
     if (setupClosed() || view.kind === "setup") return;
     invoke<Tool[]>("tools_check").then(
       (tools) => {
-        if (opensOnLaunch(tools, projects.length, setupClosed())) setView({ kind: "setup" });
+        // A goal's link that started the app keeps its view; setup opens on the next launch.
+        if (!linkOpened.current && opensOnLaunch(tools, projects.length, setupClosed())) setView({ kind: "setup" });
       },
       () => {},
     );
@@ -418,6 +451,14 @@ export function App() {
 
       <main className="content">
         {error && <p className="error banner">{error}</p>}
+        {linkError && (
+          <p className="error banner small" role="alert">
+            {linkError}{" "}
+            <button className="link" onClick={() => setLinkError(null)}>
+              Dismiss
+            </button>
+          </p>
+        )}
         {isLive && (
           <p className="banner live small" role="status">
             Live data, read-only: this preview reads your real Nitely database. Approving, answering and moving are
@@ -523,7 +564,7 @@ export function App() {
       {openIssue && askIdOf(openIssue) != null && (
         <AskPanel key={openIssue} onChanged={changed} id={askIdOf(openIssue)!} now={now} version={version} onClose={() => setOpenIssue(null)} onOpenIssue={setOpenIssue} />
       )}
-      {openIssue && askIdOf(openIssue) == null && (
+      {openIssue && askIdOf(openIssue) == null && openGoal === null && (
         <IssuePanel
           issueKey={openIssue}
           now={now}
@@ -531,11 +572,7 @@ export function App() {
           onClose={() => setOpenIssue(null)}
           onChanged={changed}
           onOpenIssue={setOpenIssue}
-          onOpenGoal={(key, goal) => {
-            setOpenIssue(null);
-            // Stamped, so opening the same goal again scrolls to it again.
-            setView({ kind: "project", key, goal: { id: goal, at: Date.now() } });
-          }}
+          onOpenGoal={showGoal}
         />
       )}
     </div>

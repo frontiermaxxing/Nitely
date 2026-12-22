@@ -21,36 +21,43 @@ pub const PORT: u16 = 7423;
 pub const PATH: &str = "/i/";
 /// The path an ask's number follows (NIT-546).
 pub const ASK_PATH: &str = "/a/";
+/// The path a goal's number follows (NIT-812).
+pub const GOAL_PATH: &str = "/g/";
 
-/// What a link opens: an issue, or an ask with its question, answer and issue (NIT-546).
+/// What a link opens: an issue, an ask with its question, answer and issue (NIT-546), or a goal on
+/// its project's page (NIT-812).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Issue(String),
     Ask(i64),
+    Goal(i64),
 }
 
 impl Target {
-    /// The app's own link: `nitely://issue/NIT-12` or `nitely://ask/69`.
+    /// The app's own link: `nitely://issue/NIT-12`, `nitely://ask/69` or `nitely://goal/27`.
     pub fn app_link(&self) -> String {
         match self {
             Target::Issue(key) => crate::issues::issue_link(key),
             Target::Ask(id) => format!("{}://ask/{id}", crate::issues::LINK_SCHEME),
+            Target::Goal(id) => format!("{}://goal/{id}", crate::issues::LINK_SCHEME),
         }
     }
 
-    /// What the app's page is told to open: the issue's key, or `ask:69`.
+    /// What the app's page is told to open: the issue's key, `ask:69` or `goal:27`.
     pub fn token(&self) -> String {
         match self {
             Target::Issue(key) => key.clone(),
             Target::Ask(id) => format!("ask:{id}"),
+            Target::Goal(id) => format!("goal:{id}"),
         }
     }
 
-    /// How a page names it: `NIT-12`, `ask 69`.
+    /// How a page names it: `NIT-12`, `ask 69`, `goal 27`.
     fn label(&self) -> String {
         match self {
             Target::Issue(key) => key.clone(),
             Target::Ask(id) => format!("ask {id}"),
+            Target::Goal(id) => format!("goal {id}"),
         }
     }
 }
@@ -59,6 +66,12 @@ impl Target {
 pub fn ask_url(id: i64) -> String {
     format!("http://127.0.0.1:{PORT}{ASK_PATH}{id}")
 }
+
+/// The web link to a goal: `http://127.0.0.1:7423/g/27` (NIT-812).
+pub fn goal_url(id: i64) -> String {
+    format!("http://127.0.0.1:{PORT}{GOAL_PATH}{id}")
+}
+
 /// What a listener answers on `/health`, followed by its role: how one finds another.
 const HEALTH: &str = "nitely-links";
 
@@ -88,17 +101,25 @@ pub fn issue_url(key: &str) -> String {
 pub fn key_from_url(link: &str) -> Option<String> {
     match target_from_url(link)? {
         Target::Issue(key) => Some(key),
-        Target::Ask(_) => None,
+        Target::Ask(_) | Target::Goal(_) => None,
     }
 }
 
-/// What a link opens, in either form: `nitely://issue/NIT-12`, `nitely://ask/69`, or the loopback
-/// web forms `http://127.0.0.1:<port>/i/NIT-12` and `/a/69` (`localhost` too).
+/// What a link opens, in either form: `nitely://issue/NIT-12`, `nitely://ask/69`,
+/// `nitely://goal/27`, or the loopback web forms `http://127.0.0.1:<port>/i/NIT-12`, `/a/69` and
+/// `/g/27` (`localhost` too).
 pub fn target_from_url(link: &str) -> Option<Target> {
     let link = link.trim();
     let scheme = format!("{}://", crate::issues::LINK_SCHEME);
-    let (issue, ask) = if let Some(rest) = link.strip_prefix(&scheme) {
-        (rest.strip_prefix("issue/"), rest.strip_prefix("ask/"))
+    if let Some(rest) = link.strip_prefix(&scheme) {
+        let (kind, id) = rest.split_once('/')?;
+        let id = id.trim_end_matches('/');
+        match kind {
+            "issue" => valid_key(id).map(Target::Issue),
+            "ask" => valid_id(id).map(Target::Ask),
+            "goal" => valid_goal(id).map(Target::Goal),
+            _ => None,
+        }
     } else {
         let after = link.strip_prefix("http://")?;
         let (host, path) = after.split_once('/')?;
@@ -106,17 +127,29 @@ pub fn target_from_url(link: &str) -> Option<Target> {
         if !matches!(name, "127.0.0.1" | "localhost") || port.parse::<u16>().is_err() {
             return None;
         }
-        (path.strip_prefix(PATH.trim_start_matches('/')), path.strip_prefix(ASK_PATH.trim_start_matches('/')))
-    };
-    match (issue, ask) {
-        (Some(key), _) => valid_key(key.trim_end_matches('/')).map(Target::Issue),
-        (_, Some(id)) => valid_ask(id.trim_end_matches('/')).map(Target::Ask),
-        _ => None,
+        target_from_path(&format!("/{path}"))
     }
 }
 
-/// An ask's number: digits only, not too many.
-fn valid_ask(s: &str) -> Option<i64> {
+/// What a loopback path opens: `/i/NIT-12`, `/a/69` or `/g/27`, with or without a trailing slash.
+fn target_from_path(path: &str) -> Option<Target> {
+    let path = path.trim_end_matches('/');
+    if let Some(key) = path.strip_prefix(PATH) {
+        valid_key(key).map(Target::Issue)
+    } else if let Some(id) = path.strip_prefix(ASK_PATH) {
+        valid_id(id).map(Target::Ask)
+    } else {
+        valid_goal(path.strip_prefix(GOAL_PATH)?).map(Target::Goal)
+    }
+}
+
+/// A goal's number: as `valid_id`, from 1 (0 means "no goal" where an issue's goal is set).
+fn valid_goal(s: &str) -> Option<i64> {
+    valid_id(s).filter(|id| *id > 0)
+}
+
+/// An ask's or a goal's number: digits only, not too many.
+fn valid_id(s: &str) -> Option<i64> {
     (!s.is_empty() && s.len() <= 12 && s.chars().all(|c| c.is_ascii_digit())).then(|| s.parse().ok()).flatten()
 }
 
@@ -159,7 +192,7 @@ fn probe_port(port: u16) -> Option<Role> {
     }
 }
 
-/// Answers issue and ask links on `listener` as `role` while `keep` says so (asked about once a
+/// Answers issue, ask and goal links on `listener` as `role` while `keep` says so (asked about once a
 /// second), calling `open` with what each link names. One short-lived thread per request.
 pub fn serve(listener: TcpListener, role: Role, open: impl Fn(Target) + Send + Sync + 'static, keep: impl Fn() -> bool) {
     let open = std::sync::Arc::new(open);
@@ -213,7 +246,7 @@ fn answer(mut stream: TcpStream, port: u16, role: Role, open: impl Fn(Target)) -
     Ok(())
 }
 
-/// The status line and page for a request's head; calls `open` for an issue link. `/health` says
+/// The status line and page for a request's head; calls `open` for a link's target. `/health` says
 /// which role answers, for `probe`.
 fn respond(head: &str, port: u16, role: Role, open: impl Fn(Target)) -> (&'static str, String) {
     let mut lines = head.lines();
@@ -232,10 +265,8 @@ fn respond(head: &str, port: u16, role: Role, open: impl Fn(Target)) -> (&'stati
     if target == "/health" {
         return ("200 OK", format!("{HEALTH} {}", role.name()));
     }
-    let path = target.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
-    let opened = path.strip_prefix(PATH).and_then(valid_key).map(Target::Issue).or_else(|| path.strip_prefix(ASK_PATH).and_then(valid_ask).map(Target::Ask));
-    let Some(opened) = opened else {
-        return ("404 Not Found", page("Nitely", "This is not an issue or ask link. They look like /i/NIT-12 and /a/69."));
+    let Some(opened) = target_from_path(target.split(['?', '#']).next().unwrap_or("")) else {
+        return ("404 Not Found", page("Nitely", "This is not an issue, ask or goal link. They look like /i/NIT-12, /a/69 and /g/27."));
     };
     if method == "GET" {
         open(opened.clone());
@@ -281,6 +312,16 @@ mod tests {
         for link in ["http://127.0.0.1:7423/a/", "http://127.0.0.1:7423/a/x9", "nitely://ask/-1", "http://127.0.0.1:7423/a/1234567890123"] {
             assert_eq!(target_from_url(link), None, "{link}");
         }
+        // Goals too (NIT-812), from 1.
+        for link in ["nitely://goal/27", "nitely://goal/27/", "http://127.0.0.1:7423/g/27", "http://localhost:7425/g/27/"] {
+            assert_eq!(target_from_url(link), Some(Target::Goal(27)), "{link}");
+            assert_eq!(key_from_url(link), None, "a goal is no issue: {link}");
+        }
+        for link in ["http://example.com:7423/g/27", "https://127.0.0.1:7423/g/27", "http://127.0.0.1/g/27", "http://127.0.0.1:7423/g/0", "http://127.0.0.1:7423/g/27/x", "http://127.0.0.1:7423/g/+27", "http://127.0.0.1:7423/g/27?x=1", "nitely://goal/", "nitely://goal/x", "nitely://goals/27"] {
+            assert_eq!(target_from_url(link), None, "{link}");
+        }
+        assert_eq!(goal_url(27), "http://127.0.0.1:7423/g/27");
+        assert_eq!((Target::Goal(27).app_link(), Target::Goal(27).token()), ("nitely://goal/27".to_string(), "goal:27".to_string()));
         assert_eq!(ask_url(69), "http://127.0.0.1:7423/a/69");
         assert_eq!((Target::Ask(69).app_link(), Target::Ask(69).token()), ("nitely://ask/69".to_string(), "ask:69".to_string()));
         assert_eq!((Target::Issue("NIT-3".into()).app_link(), Target::Issue("NIT-3".into()).token()), ("nitely://issue/NIT-3".to_string(), "NIT-3".to_string()));
@@ -313,6 +354,16 @@ mod tests {
         assert_eq!(status, "200 OK");
         assert!(page.contains("Opened <b>ask 69</b>") && page.contains("nitely://ask/69"), "{page}");
         assert_eq!(opened.borrow().last().map(String::as_str), Some("ask:69"));
+        // A goal's link opens the goal (NIT-812), and only a well-formed one from loopback.
+        let (status, page) = ask("GET /g/27?from=chat HTTP/1.1\r\nHost: 127.0.0.1:7423\r\n\r\n");
+        assert_eq!(status, "200 OK");
+        assert!(page.contains("Opened <b>goal 27</b>") && page.contains("nitely://goal/27"), "{page}");
+        assert_eq!(opened.borrow().last().map(String::as_str), Some("goal:27"));
+        let before = opened.borrow().len();
+        assert_eq!(ask("GET /g/none HTTP/1.1\r\nHost: 127.0.0.1:7423\r\n\r\n").0, "404 Not Found");
+        assert_eq!(ask("GET /g/27 HTTP/1.1\r\nHost: evil.example:7423\r\n\r\n").0, "421 Misdirected Request");
+        assert_eq!(ask("POST /g/27 HTTP/1.1\r\nHost: 127.0.0.1:7423\r\n\r\n").0, "405 Method Not Allowed");
+        assert_eq!(opened.borrow().len(), before);
     }
 
     #[test]

@@ -25,7 +25,8 @@ const CREW_START_GRACE: Duration = Duration::from_secs(90);
 /// Sent to the frontend when anything it shows may have changed.
 const CHANGED_EVENT: &str = "nitely://changed";
 
-/// Sent to the frontend with an issue key when a `nitely://issue/KEY` link asks to open it.
+/// Sent to the frontend with an issue key when a `nitely://issue/KEY` link asks to open it, or `ask:<n>` or
+/// `goal:<n>` for an ask's or a goal's link.
 const OPEN_ISSUE_EVENT: &str = "nitely://open-issue";
 
 /// The issue a link asked for, kept until the frontend asks: a link that starts the app arrives
@@ -90,7 +91,8 @@ fn open_link(app: &tauri::AppHandle, url: &str) {
     open_target(app, target);
 }
 
-/// Shows what a link names: the page is told the issue's key, or `ask:<n>` for an ask (NIT-546).
+/// Shows what a link names: the page is told the issue's key, `ask:<n>` for an ask (NIT-546) or
+/// `goal:<n>` for a goal (NIT-812).
 fn open_target(app: &tauri::AppHandle, target: nitely_core::links::Target) {
     use tauri::{Emitter, Manager};
     let token = target.token();
@@ -368,6 +370,12 @@ async fn goal_workers(id: i64, workers: i64) -> Result<nitely_core::goals::Goal,
 #[tauri::command]
 async fn goals(project: Option<String>, include_closed: Option<bool>) -> Result<Vec<nitely_core::goals::GoalDetail>, String> {
     tauri::async_runtime::spawn_blocking(move || db()?.goal_rows(project.as_deref(), include_closed.unwrap_or(false)).map_err(err)).await.map_err(|e| e.to_string())?
+}
+
+/// One goal by its number, whatever its project or state, or none: what a goal link opens (NIT-812).
+#[tauri::command]
+async fn goal_by_id(id: i64) -> Result<Option<nitely_core::goals::Goal>, String> {
+    db()?.goal(id).map_err(err)
 }
 
 /// The person reopens a completed or dropped goal, or closes one: one click (NIT-611).
@@ -1273,6 +1281,7 @@ pub fn run() {
             dismiss_notice,
             rerun_same_vendor_reviews,
             goal_state,
+            goal_by_id,
             accept_finding,
             decline_finding,
             connect_plan,

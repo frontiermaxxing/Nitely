@@ -44,7 +44,8 @@ a notice on your next nitely call. `submit` with wait: true blocks until the res
 8. Link every issue you name, in replies, commit messages, pull requests and notes: \
 [NIT-14](http://127.0.0.1:7423/i/NIT-14), the `url` the tools return. It opens the issue in the Nitely app, \
 from a chat, a pull request or a terminal alike. Link an ask the same way, with the `url` that `ask` and \
-`get_answer` return: [ask 69](http://127.0.0.1:7423/a/69) opens its question, its answer and its issue.
+`get_answer` return: [ask 69](http://127.0.0.1:7423/a/69) opens its question, its answer and its issue. Link a goal with the `url` \
+that `goals` and `save_goal` return: [goal 27](http://127.0.0.1:7423/g/27) opens it on its project's page.
 9. `updates` says what the person did in the app and what landed since you last looked; on Claude \
 Code it also comes with each prompt. Call it when you resume after a pause, before you tell the person \
 that something waits on them. For what got done since a day, ask the board, not git log: \
@@ -76,7 +77,7 @@ with `set_project_brief`.
 question about the board (who holds an issue, whether it is done) goes to `triage`. Never set Approved.
 6. When the work is done, `update_issue` with state Done and evidence: what changed, and the commit if there is one.
 7. If you stop before it is done, `note` with handoff: true: what is done, what is left, what you were unsure about.
-8. Link every issue and ask you name with the `url` the tools return.
+8. Link every issue, ask and goal you name with the `url` the tools return.
 9. `updates` says what the person did and what changed since you last looked: call it when you resume.
 10. Use `reconcile_ask` to record an ordinary decision made in chat or withdraw an obsolete question. Use `reopen_ask` to correct a record. Only the human grants permission.
 

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, isPreview } from "./backend";
 import { PlaybookChangeDecision } from "./PlaybookChangeDecision";
 import { GoalPlanDecision } from "./GoalPlanDecision";
-import { issueKeyOf, parseInline } from "./markdown";
+import { linkTargetOf, parseInline } from "./markdown";
 import { ASK_KIND, AskAnswer, AskDetails, AskWhat, dropDraft } from "./AskDecision";
 import { askView, bringBack, isLater, laterLast, putOff, storeLater, storedLater } from "./askView";
 import { plain } from "./phone/plain";
@@ -1303,11 +1303,11 @@ function Notices(props: { notices: Notice[]; now: number; onOpenIssue: (key: str
               </button>
             )}
             <span className="inbox-notice-text">
-              {/* A link to another issue (the follow-up a stalled change's findings moved to) opens it. */}
+              {/* A link to another issue (the follow-up a stalled change's findings moved to), an ask or a goal opens it. */}
               {parseInline(n.issue_key && n.summary.startsWith(`${n.issue_key}: `) ? n.summary.slice(n.issue_key.length + 2) : n.summary).map((p, i) => {
-                const issue = p.t === "link" ? issueKeyOf(p.href) : null;
-                return issue ? (
-                  <button key={i} className="link mono" onClick={() => props.onOpenIssue(issue)} title="Open the issue">
+                const target = p.t === "link" ? linkTargetOf(p.href) : null;
+                return target ? (
+                  <button key={i} className="link mono" onClick={() => props.onOpenIssue(target)} title="Open it">
                     {p.s}
                   </button>
                 ) : (

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { issueKeyOf, parseInline, parseMarkdown } from "./markdown.ts";
+import { issueKeyOf, linkTargetOf, parseInline, parseMarkdown } from "./markdown.ts";
 
 test("NIT-228: an issue link in either form names its issue", () => {
   assert.equal(issueKeyOf("nitely://issue/nit-12"), "NIT-12");
@@ -10,6 +10,39 @@ test("NIT-228: an issue link in either form names its issue", () => {
   assert.equal(issueKeyOf("http://localhost:7425/i/app-3/"), "APP-3");
   assert.equal(issueKeyOf("http://example.com:7423/i/NIT-12"), null);
   assert.equal(issueKeyOf("https://github.com/o/r/pull/12"), null);
+});
+
+test("NIT-812: ask and goal links route by their token, from loopback or the app's scheme only", () => {
+  assert.equal(linkTargetOf("nitely://goal/27"), "goal:27");
+  assert.equal(linkTargetOf("http://127.0.0.1:7423/g/27/"), "goal:27");
+  assert.equal(linkTargetOf("http://localhost:7423/a/69"), "ask:69");
+  assert.equal(linkTargetOf("nitely://ask/69"), "ask:69");
+  assert.equal(linkTargetOf("http://127.0.0.1:7423/i/nit-12"), "NIT-12");
+  for (const href of ["http://example.com:7423/g/27", "https://127.0.0.1:7423/g/27", "http://127.0.0.1:7423/g/0", "http://127.0.0.1:7423/g/27/x", "nitely://goal/x", "javascript:goal/27"]) {
+    assert.equal(linkTargetOf(href), null, href);
+  }
+});
+
+test("NIT-812: a goal or ask named by its number, or a bare Nitely link, is a link", () => {
+  assert.deepEqual(parseInline("Goal 27 waits on ask #69."), [
+    { t: "link", s: "Goal 27", href: "nitely://goal/27" },
+    { t: "text", s: " waits on " },
+    { t: "link", s: "ask #69", href: "nitely://ask/69" },
+    { t: "text", s: "." },
+  ]);
+  assert.deepEqual(parseInline("See http://127.0.0.1:7423/g/27, now"), [
+    { t: "text", s: "See " },
+    { t: "link", s: "http://127.0.0.1:7423/g/27", href: "http://127.0.0.1:7423/g/27" },
+    { t: "text", s: ", now" },
+  ]);
+  assert.deepEqual(parseInline("[goal 27](http://127.0.0.1:7423/g/27) `goal 3`"), [
+    { t: "link", s: "goal 27", href: "http://127.0.0.1:7423/g/27" },
+    { t: "text", s: " " },
+    { t: "code", s: "goal 3" },
+  ]);
+  for (const s of ["goal 90%", "goal 2.5", "goal 0", "goal 3 of 5", "subgoal 4", "the goals 3", "https://example.com/goal 4", "ask 3 people", "task 12", "http://127.0.0.1:7423/g/27/edit"]) {
+    assert.deepEqual(parseInline(s), [{ t: "text", s }], s);
+  }
 });
 
 test("inline code, bold, italics and links", () => {
