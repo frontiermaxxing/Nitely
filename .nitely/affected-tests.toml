@@ -118,6 +118,15 @@ target_kind = "test"
 target = "auto_land"
 
 [[components.suites]]
+id = "wake_hook"
+inputs = ["crates/nitely-cli/"]
+[components.suites.cargo]
+manifest = "crates/nitely-cli/Cargo.toml"
+package = "nitely-cli"
+target_kind = "test"
+target = "wake_hook"
+
+[[components.suites]]
 id = "executor"
 inputs = ["crates/nitely-cli/"]
 [components.suites.cargo]
