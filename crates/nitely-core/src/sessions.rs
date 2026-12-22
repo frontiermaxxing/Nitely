@@ -66,11 +66,11 @@ impl Db {
     }
 
     /// Removes the unanswered questions asked from `dir` or a folder inside it: nothing is left to
-    /// answer them for (a removed project). Returns how many.
+    /// answer them for (a removed project). One an agent reconciled stays, with its record. Returns how many.
     pub fn remove_open_asks_in(&self, dir: &str) -> Result<usize> {
         let dir = normalize(dir);
         let open: Vec<(i64, String)> = {
-            let mut stmt = self.conn.prepare("SELECT id, cwd FROM ask WHERE answered_at IS NULL AND cwd IS NOT NULL")?;
+            let mut stmt = self.conn.prepare("SELECT id, cwd FROM ask WHERE answered_at IS NULL AND cwd IS NOT NULL AND id NOT IN (SELECT ask_id FROM ask_reconciliation)")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };

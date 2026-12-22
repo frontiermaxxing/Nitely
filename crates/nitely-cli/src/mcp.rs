@@ -577,7 +577,7 @@ fn tools() -> Value {
         },
         {
             "name": "get_issue",
-            "description": "An issue with its full timeline (state changes, notes, handoffs, questions and answers), the issues it is blocked by and blocks, and the pull requests whose branch names it, with their CI checks.",
+            "description": "An issue with its full timeline (state changes, notes, handoffs, questions and answers), the open_questions that block Done, the issues it is blocked by and blocks, and the pull requests whose branch names it, with their CI checks.",
             "inputSchema": { "type": "object", "required": ["key"], "properties": {
                 "key": { "type": "string", "description": "e.g. NIT-12" }
             } }
@@ -849,8 +849,33 @@ fn tools() -> Value {
             } }
         },
         {
+            "name": "reconcile_ask",
+            "description": "In a Tracking project: settle one open question of an issue that the human already decided in chat (outcome decision), or that is obsolete (outcome withdrawn). It is recorded as yours, with its source, and never as the human's answer: get_answer keeps answer null and shows the record. Only this question closes; still_open lists the others that block Done, and once none is left update_issue takes Done as usual. Refused for anything that needs the human's own authority, whatever they said in chat: spending, publishing or sending, access, approvals, accepting a finding or other protected review, signing, deleting. They answer those in their Inbox; do not reword a question to get past this. The same call twice records once (duplicate: true). When the decision changed later, or the question was reopened, pass replaces with the latest record's id: both stay on the timeline. The human can still answer the question, and their answer ends your record. reopen_ask undoes it.",
+            "inputSchema": { "type": "object", "required": ["id", "key", "outcome", "decision", "scope", "source_thread", "evidence"], "properties": {
+                "id": { "type": "integer", "description": "The ask." },
+                "key": { "type": "string", "description": "The issue the ask is about, checked against it." },
+                "outcome": { "type": "string", "enum": ["decision", "withdrawn"] },
+                "decision": { "type": "string", "description": "What the human decided, or why the question is obsolete." },
+                "scope": { "type": "string", "description": "What it covers, and what it does not." },
+                "source_thread": { "type": "string", "description": "The chat it comes from: its id or link." },
+                "said_at": { "type": "string", "description": "When the human said it: 2026-10-22T09:30:00Z, a day, or Unix seconds. Needed for a decision." },
+                "original_wording": { "type": "string", "description": "The human's own words, copied exactly. Needed for a decision." },
+                "evidence": { "type": "string", "description": "What shows it: the message, or what made the question obsolete." },
+                "replaces": { "type": "integer", "description": "The latest record on this ask, when this one knowingly follows it." }
+            } }
+        },
+        {
+            "name": "reopen_ask",
+            "description": "Undo a reconcile_ask record that was wrong: the question waits for the human again and blocks Done, and the record stays, marked reopened, with your reason. Not for a decision that changed: record the new one with reconcile_ask and replaces.",
+            "inputSchema": { "type": "object", "required": ["record", "key", "reason"], "properties": {
+                "record": { "type": "integer", "description": "The record's id, from reconcile_ask or get_answer." },
+                "key": { "type": "string", "description": "The issue the ask is about." },
+                "reason": { "type": "string" }
+            } }
+        },
+        {
             "name": "get_answer",
-            "description": "The human's answer to an ask, or null while they have not answered.",
+            "description": "The human's answer to an ask, or null while they have not answered. reconciliations lists what agents recorded on it (reconcile_ask), oldest first: an agent's account of a decision, never the human's answer and never an authorization.",
             "inputSchema": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "integer" }
             } }
@@ -1531,6 +1556,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 "issue": issue,
                 "relations": db.relations(&issue.key)?,
                 "timeline": db.timeline(&issue.key)?,
+                "open_questions": db.open_questions(&issue.key)?,
                 "pull_requests": db.prs_for_issue(&issue.key)?,
                 "verification": nitely_core::verification::recent(&db, &issue.key)?,
                 "verification_timing": if server.remote.is_some() { None } else {
@@ -1919,12 +1945,43 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 db.mark_answers_delivered(&[ask.id], actor.id())?;
             }
             let ask = db.ask(id)?.with_context(|| format!("no ask {id}"))?;
-            match &ask.closed {
+            let mut out = match &ask.closed {
                 // Its issue closed first: nothing to wait for.
                 Some(why) => json!({ "id": ask.id, "url": nitely_core::links::ask_url(ask.id), "question": ask.question, "answer": null, "closed": why }),
                 // Its link (NIT-546), and who the answer reached and when (NIT-547).
                 None => json!({ "id": ask.id, "url": nitely_core::links::ask_url(ask.id), "question": ask.question, "answer": ask.answer, "answered_at": ask.answered_at, "delivered_to": ask.delivered_to, "delivered_at": ask.delivered_at }),
+            };
+            let records = db.reconciliations(ask.id)?;
+            if !records.is_empty() {
+                out["reconciliations"] = json!(records);
             }
+            out
+        }
+        "reconcile_ask" => {
+            let id = args.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!("missing id"))?;
+            let said_at = match args.get("said_at") {
+                Some(Value::Number(n)) => Some(n.as_i64().context("said_at is not a time")?),
+                _ => str_arg(args, "said_at").map(|t| nitely_core::issues::parse_time(t).context("said_at")).transpose()?,
+            };
+            json!(db.reconcile_ask(
+                &nitely_core::reconcile::Reconcile {
+                    ask: id,
+                    key: req(args, "key")?.into(),
+                    outcome: req(args, "outcome")?.into(),
+                    decision: req(args, "decision")?.into(),
+                    scope: req(args, "scope")?.into(),
+                    source_thread: req(args, "source_thread")?.into(),
+                    said_at,
+                    original_wording: str_arg(args, "original_wording").map(str::to_string),
+                    evidence: req(args, "evidence")?.into(),
+                    replaces: args.get("replaces").and_then(Value::as_i64),
+                },
+                &actor,
+            )?)
+        }
+        "reopen_ask" => {
+            let record = args.get("record").and_then(Value::as_i64).ok_or_else(|| anyhow!("missing record"))?;
+            json!(db.reopen_ask(record, req(args, "key")?, req(args, "reason")?, &actor)?)
         }
         "triage" => {
             let q = nitely_crew::triage::ask(&db, req(args, "question")?, str_arg(args, "key"), Some(&server.place()), &actor)?;

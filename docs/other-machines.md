@@ -27,7 +27,7 @@ claude mcp add --transport http nitely "http://192.168.1.68:7421/mcp" --header "
   projects, and removing a machine (in the app, or `nitely tokens remove mac`) cuts it off. Its
   agents act as `claude@mac`, and the token's project is the default for their calls.
 - **The backlog, not the repo.** Remote agents get `next_task`, `list_issues`, `get_issue`,
-  `file_issue`, `update_issue`, `report`, `note`, `ask`, `get_answer` and the project brief tools. `start_task`, `run_gate`,
+  `file_issue`, `update_issue`, `report`, `note`, `ask`, `get_answer`, `reconcile_ask`, `reopen_ask` and the project brief tools. `start_task`, `run_gate`,
   `submit` and `land` work in a repo on the machine that runs them, so they are not offered.
   Approving stays in the app, as everywhere.
 - **Firewall.** The first time `nitely serve` listens, Windows may ask whether to allow it on private

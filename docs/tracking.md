@@ -20,6 +20,24 @@ back to that agent, as in Development.
 Your own rules still hold. A change to a path your playbook's `[[approval.human_paths]]` sends to
 you waits for you in the Inbox, and `[[approval.blocked_paths]]` still refuse a branch.
 
+## A question you already decided in chat
+
+An open question keeps its issue from closing. When you decided it in a chat, or it is obsolete, an
+agent can settle that one question with `reconcile_ask`. The issue then closes as usual once no other
+question is open. This works in Tracking projects only.
+
+- **It is the agent's record, not your answer.** It names the agent, the source chat, when you said
+  it, your words as quoted, the scope and the evidence. The question's answer stays empty.
+- **It never gives authority.** A question about spending, publishing or sending, access, approvals,
+  review, signing or deleting is refused, and so is a record that speaks of them. Requests to accept a
+  review finding and the crew's own questions are refused too. You answer these in the Inbox or on
+  your phone. Nitely goes by the words of the question, its options, the issue's title and the record,
+  so it also refuses some harmless questions, and cannot catch one that hides what it asks for.
+- **A retry records once.** A different decision later must name the record it replaces, and both stay
+  on the timeline.
+- **It can be undone.** `reopen_ask` puts the question back in your Inbox. You can also answer a
+  reconciled question from its link: your answer stands and the agent's record ends.
+
 ## What Tracking turns off
 
 `submit`, `land` and `quick_land` run no gate, no review, no affected-test selection, no audits,
