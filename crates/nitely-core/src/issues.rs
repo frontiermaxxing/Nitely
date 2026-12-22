@@ -313,7 +313,7 @@ impl Ask {
     /// The line that tells the agent that asked its answer, on its next nitely call (NIT-277).
     pub fn outcome(&self) -> String {
         let about = self.issue_key.as_deref().map(|k| format!("{k}: ")).unwrap_or_default();
-        format!("{about}the person answered ask {} (\"{}\"): {}", self.id, self.question, self.answer.as_deref().unwrap_or(""))
+        format!("{about}the person answered [ask {}]({}) (\"{}\"): {}", self.id, crate::links::ask_url(self.id), self.question, self.answer.as_deref().unwrap_or(""))
     }
 }
 
@@ -3193,6 +3193,8 @@ mod tests {
         let ask = db.create_ask("Ship it?", &["yes".into(), "no".into()], None, None, &agent).unwrap();
         assert!(db.answer_ask(ask.id, "yes", &agent).is_err());
         assert_eq!(db.answer_ask(ask.id, "yes", &Actor::Human).unwrap().answer.as_deref(), Some("yes"));
+        assert!(db.answer_ask(ask.id, "no", &Actor::Human).is_err());
+        assert_eq!(db.ask(ask.id).unwrap().unwrap().answer.as_deref(), Some("yes"));
         assert!(db.open_asks().unwrap().is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
@@ -3222,7 +3224,7 @@ mod tests {
         let i = db.issue("NIT-1").unwrap().unwrap();
         assert_eq!((i.state.as_str(), i.claimed_by.as_deref()), ("In Progress", Some("claude:s")), "back to the live asker");
         let told = db.undelivered_answers(&["claude:s", "claude:c:/code/app"]).unwrap();
-        assert_eq!(told.iter().map(Ask::outcome).collect::<Vec<_>>(), [format!("NIT-1: the person answered ask {} (\"EUR or USD?\"): EUR", a.id)]);
+        assert_eq!(told.iter().map(Ask::outcome).collect::<Vec<_>>(), [format!("NIT-1: the person answered [ask {}]({}) (\"EUR or USD?\"): EUR", a.id, crate::links::ask_url(a.id))]);
         db.mark_answers_delivered(&[a.id], "claude:test").unwrap();
         assert!(db.undelivered_answers(&["claude:s"]).unwrap().is_empty(), "told once");
 

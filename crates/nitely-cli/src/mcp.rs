@@ -1575,6 +1575,11 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 "issue": issue,
                 "relations": db.relations(&issue.key)?,
                 "timeline": db.timeline(&issue.key)?,
+                "asks": db.asks_about(&issue.key)?.into_iter().map(|a| json!({
+                    "id": a.id, "url": nitely_core::links::ask_url(a.id),
+                    "asked_at": a.asked_at, "question": a.question,
+                    "answered_at": a.answered_at, "closed": a.closed
+                })).collect::<Vec<_>>(),
                 "pull_requests": db.prs_for_issue(&issue.key)?,
                 "verification": nitely_core::verification::recent(&db, &issue.key)?,
                 "verification_timing": if server.remote.is_some() { None } else {

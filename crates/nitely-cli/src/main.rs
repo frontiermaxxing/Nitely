@@ -1824,9 +1824,11 @@ fn run(cmd: Cmd) -> Result<()> {
                 }
             };
             if !wait {
-                return print_json(&ask);
+                let mut out = serde_json::to_value(&ask)?;
+                out["url"] = nitely_core::links::ask_url(ask.id).into();
+                return print_json(&out);
             }
-            eprintln!("waiting for an answer to ask {} in the Nitely app…", ask.id);
+            eprintln!("Waiting for [ask {}]({})", ask.id, nitely_core::links::ask_url(ask.id));
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(3));
                 let now = db.ask(ask.id)?.with_context(|| format!("ask {} vanished", ask.id))?;
