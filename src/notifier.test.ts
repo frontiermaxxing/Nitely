@@ -12,7 +12,7 @@ import type { IssueDetail } from "./types.ts";
 const START = new Date(2026, 9, 16, 15, 0).getTime() / 1000;
 
 const ask = (id: number, since = START): Decision =>
-  ({ id: `ask-${id}`, kind: "ask", issue: null, row: null, repo: null, since, urgency: 3, ask: { id, issue_key: `APP-${id}`, question: `Question ${id}?` } }) as unknown as Decision;
+  ({ id: `ask-${id}`, kind: "ask", issue: null, row: null, repo: null, since, urgency: 3, ask: { id, issue_key: `APP-${id}`, question: `Question ${id}?`, options: [], asked_by: "agent", asked_at: since, answer: null, answered_at: null } });
 const approval = (key: string): Decision => ({ id: `approve-${key}`, kind: "approve", issue: { key, title: `Title ${key}` }, row: null, repo: null, ask: null, since: START, urgency: 3 }) as unknown as Decision;
 const detail = { timeline: [] } as unknown as IssueDetail;
 
