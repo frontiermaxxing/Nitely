@@ -347,6 +347,7 @@ impl Db {
         tx.execute("UPDATE project_focus SET project = ?2 WHERE project = ?1", params![from, to])?;
         tx.execute("UPDATE test_sweep_schedule SET project = ?2 WHERE project = ?1", params![from, to])?;
         tx.execute("UPDATE project_review_mode SET project = ?2 WHERE project = ?1", params![from, to])?;
+        tx.execute("UPDATE project_publication SET project = ?2 WHERE project = ?1", params![from, to])?;
         for table in ["periodic_review_state","periodic_review_landing","periodic_review_job"] {
             tx.execute(&format!("UPDATE {table} SET project=?2 WHERE project=?1"),params![from,to])?;
         }
@@ -400,6 +401,7 @@ impl Db {
         tx.execute("DELETE FROM project_focus WHERE project = ?1", [&key])?;
         tx.execute("DELETE FROM test_sweep_schedule WHERE project = ?1", [&key])?;
         tx.execute("DELETE FROM project_review_mode WHERE project = ?1", [&key])?;
+        tx.execute("DELETE FROM project_publication WHERE project = ?1", [&key])?;
         tx.execute("DELETE FROM periodic_review_finding WHERE job IN (SELECT id FROM periodic_review_job WHERE project=?1)",[&key])?;
         for table in ["periodic_review_job","periodic_review_landing","periodic_review_state"] {
             tx.execute(&format!("DELETE FROM {table} WHERE project=?1"),[&key])?;

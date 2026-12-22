@@ -37,6 +37,8 @@ pub struct Job {
     pub result: Option<Value>,
     pub error: Option<String>,
     pub delivered_at: Option<i64>,
+    /// Handed in to land here only, or by a project that was local-only then: it pushes nothing.
+    pub local_only: bool,
 }
 
 impl Job {
@@ -62,7 +64,7 @@ impl Job {
     }
 }
 
-const COLUMNS: &str = "id, issue_key, after, dir, requested_by, state, queued_at, started_at, ended_at, pid, result, error, delivered_at";
+const COLUMNS: &str = "id, issue_key, after, dir, requested_by, state, queued_at, started_at, ended_at, pid, result, error, delivered_at, local_only";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Job> {
     let after: String = r.get(2)?;
@@ -81,6 +83,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Job> {
         result: result.and_then(|t| serde_json::from_str(&t).ok()),
         error: r.get(11)?,
         delivered_at: r.get(12)?,
+        local_only: r.get(13)?,
     })
 }
 
@@ -177,18 +180,19 @@ pub fn waits_for(db: &Db, key: &str, named: &[String]) -> Result<Vec<String>> {
 
 /// Records a land that waits for `after`, replacing a waiting one of the same issue, and logs it
 /// on the issue's timeline. The caller starts its process (`nitely land-job <id>`).
-pub fn enqueue(db: &Db, key: &str, after: &[String], dir: &str, actor: &Actor) -> Result<Job> {
+pub fn enqueue(db: &Db, key: &str, after: &[String], dir: &str, local_only: bool, actor: &Actor) -> Result<Job> {
     let issue = db.issue(key)?.with_context(|| format!("no issue {key}"))?;
     if after.is_empty() {
         bail!("name the issues {} lands after", issue.key);
     }
+    let local_only = local_only || issue.project.as_deref().map(|p| db.project_publication(p)).transpose()?.is_some_and(|p| p.local_only);
     db.conn.execute(
         "UPDATE land_job SET state = 'replaced', ended_at = ?2 WHERE issue_key = ?1 COLLATE NOCASE AND state = 'waiting'",
         params![issue.key, now()],
     )?;
     db.conn.execute(
-        "INSERT INTO land_job (issue_key, after, dir, requested_by, state, queued_at) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5)",
-        params![issue.key, serde_json::to_string(after)?, dir, actor.id(), now()],
+        "INSERT INTO land_job (issue_key, after, dir, requested_by, state, queued_at, local_only) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?6)",
+        params![issue.key, serde_json::to_string(after)?, dir, actor.id(), now(), local_only],
     )?;
     let id = db.conn.last_insert_rowid();
     db.log_event(actor, Some(&issue.key), None, "status", &format!("Lands by itself once {} {} landed (land job {id})", after.join(", "), if after.len() == 1 { "has" } else { "have" }))?;
@@ -263,7 +267,7 @@ pub fn wait_for_blockers(db: &Db, id: i64) -> Result<Ready> {
 pub fn land_now(db: &mut Db, config: &crate::Config, id: i64) -> Result<Job> {
     let job = db.land_job(id)?.with_context(|| format!("no land job {id}"))?;
     let actor = Actor::Agent(job.requested_by.clone());
-    let opts = crate::land::LandOptions { dir: &job.dir, issue_key: &job.issue, push: true, keep: false, break_lock: false };
+    let opts = crate::land::LandOptions { dir: &job.dir, issue_key: &job.issue, push: !job.local_only, keep: false, break_lock: false };
     match crate::land::land(db, config, &opts, &actor) {
         Ok(landed) => {
             db.conn.execute(

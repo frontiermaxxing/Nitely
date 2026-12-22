@@ -328,6 +328,19 @@ async fn set_project_review_mode(project: String, mode: nitely_core::project_mod
     db()?.set_project_review_mode(&project, mode, overrides, expected_revision, &ME).map_err(err)
 }
 
+/// Whether the project's landed changes are pushed, and where each repo's go (publication.rs).
+#[tauri::command]
+async fn project_publication(project: String) -> Result<nitely_core::publication::Overview, String> {
+    nitely_core::publication::overview(&db()?, &Config::load_read_only().map_err(err)?, &project).map_err(err)
+}
+
+#[tauri::command]
+async fn set_project_publication(project: String, local_only: bool, expected_revision: i64) -> Result<nitely_core::publication::Overview, String> {
+    let mut db = db()?;
+    db.set_project_publication(&project, local_only, expected_revision, &ME).map_err(err)?;
+    nitely_core::publication::overview(&db, &Config::load_read_only().map_err(err)?, &project).map_err(err)
+}
+
 #[tauri::command]
 async fn periodic_review_status(project: String) -> Result<Vec<nitely_core::periodic_review::RepositoryStatus>, String> {
     nitely_core::periodic_review::status(&db()?, &project).map_err(err)
@@ -1200,6 +1213,8 @@ pub fn run() {
             lands_pipeline,
             lands_dry_run,
             set_project_review_mode,
+            project_publication,
+            set_project_publication,
             periodic_review_status,
             retry_periodic_review,
             confirm_verification_escape,

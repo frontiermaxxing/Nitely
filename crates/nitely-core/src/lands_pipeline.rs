@@ -17,6 +17,8 @@ pub enum Source {
     Custom,
     /// A fact the repo's playbook states.
     Playbook,
+    /// The project's own setting: where its changes go (publication.rs).
+    Project,
     /// Nothing set it: Nitely's own default.
     Builtin,
 }
@@ -190,6 +192,14 @@ pub fn pipeline(repo: &str, settings: &ProjectReviewMode, pb: &Playbook, has_map
     Pipeline { repo: repo.into(), mode, checks, review, goals, lands, suites, after, warnings }
 }
 
+/// A local-only project's pipeline: nothing is pushed, and no suite leaves this computer (NIT-806).
+fn kept_local(p: &mut Pipeline) {
+    p.lands.why = format!("{}; it stays on this computer, nothing is pushed", p.lands.why.replace("One gate and one push per change", "One gate per change"));
+    if p.suites.value == "In CI" {
+        p.suites = Fact { value: "On this machine".into(), why: "The project keeps its changes on this computer, so no suite goes to CI".into(), tone: Tone::Agent, source: Source::Project };
+    }
+}
+
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -198,6 +208,7 @@ fn capital(s: &str) -> String {
 /// The pipeline for each of the project's repos.
 pub fn for_project(db: &crate::Db, config: &crate::Config, project: &str) -> Result<Vec<Pipeline>> {
     let settings = db.project_review_mode(project)?;
+    let local = db.project_publication(project)?.local_only;
     Ok(config
         .repos
         .iter()
@@ -210,6 +221,9 @@ pub fn for_project(db: &crate::Db, config: &crate::Config, project: &str) -> Res
             };
             let mut p = pipeline(&repo.name, &settings, &pb, committed_map(root, &repo.integration_branch).is_some());
             p.warnings.extend(warning);
+            if local {
+                kept_local(&mut p);
+            }
             p
         })
         .collect())
@@ -308,6 +322,10 @@ mod tests {
         assert_eq!((p.suites.value.as_str(), &p.suites.source), ("In CI", &Source::Playbook));
         assert_eq!(p.after.why.split(';').next(), Some("Runs every 5 lands or 30 min"), "the preset decides the cadence, not the playbook");
         assert!(p.warnings.iter().any(|w| w.contains("[verification.backstop]")), "{:?}", p.warnings);
+
+        let mut local = p.clone();
+        kept_local(&mut local);
+        assert_eq!((local.suites.source, local.lands.value), (Source::Project, p.lands.value), "local only sends no suite to CI and batches as before");
 
         let custom = mode(&mut db, Mode::Custom, Options { test_depth: Some(TestDepth::Full), ..Default::default() });
         let p = pipeline("app", &custom, &pb, true);

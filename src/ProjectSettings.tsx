@@ -4,6 +4,7 @@ import type { Project } from "./types";
 import { PrivateTerms } from "./PrivateTerms";
 import { MirrorSettings } from "./Mirror";
 import { ProjectReviewModeSettings, type ReviewModeControl } from "./ProjectReviewMode";
+import { ProjectPublicationSettings } from "./ProjectPublication";
 import { Button, SettingsRow, SettingsSection, TextField } from "./ui";
 import "./settings.css";
 
@@ -76,6 +77,7 @@ export function ProjectSettings(props: {
   return (
     <div className="project-settings">
       <ProjectReviewModeSettings control={props.reviewMode} version={props.version} />
+      <ProjectPublicationSettings project={project.key} version={props.version} onChanged={props.onChanged} />
       <SettingsSection title="Project" description={`What ${project.key} is called, and the key its issues start with.`}>
         <SettingsRow label="Name" htmlFor="project-name">
           <form

@@ -427,11 +427,12 @@ pub(crate) fn lock_path(root: &Path, goal: i64) -> Result<PathBuf> {
 /// Where a new item of the issue's goal starts: the goal branch (made now from main when this is
 /// its first item), or, for a checkpoint, the goal branch's head it lands. None: from main.
 pub(crate) fn start_point(db: &Db, root: &Path, pb: &Playbook, issue: &IssueRecord, actor: &Actor) -> Result<Option<(String, String)>> {
+    let push = !crate::publication::keeps_local(db, root, issue.project.as_deref())?;
     if let Some(cp) = db.checkpoint_of_issue(&issue.key)? {
         // A checkpoint started later takes in what landed on the goal branch meanwhile.
         if let Some(gb) = db.goal_branch(cp.goal)?.filter(|g| g.state == "green" && g.created_at.is_some()) {
             if cp.state == "open" {
-                let gb = prepare(db, root, pb, &gb, actor)?;
+                let gb = prepare(db, root, pb, &gb, push, actor)?;
                 let head = rev(root, &format!("refs/heads/{}", gb.branch))?;
                 if head != cp.head {
                     db.conn.execute("UPDATE goal_checkpoint SET head = ?2 WHERE id = ?1", params![cp.id, head])?;
@@ -453,7 +454,7 @@ pub(crate) fn start_point(db: &Db, root: &Path, pb: &Playbook, issue: &IssueReco
         }
     }
     let Some(gb) = route_of_issue(db, root, &issue.key, None)? else { return Ok(None) };
-    let gb = prepare(db, root, pb, &gb, actor)?;
+    let gb = prepare(db, root, pb, &gb, push, actor)?;
     Ok(Some((gb.branch.clone(), gb.branch)))
 }
 
@@ -620,12 +621,13 @@ fn same_repo(gb: &GoalBranch, root: &Path) -> bool {
 }
 
 /// The goal branch made (from the integration branch) when it is not yet, and the local branch
-/// brought up to origin's when origin is ahead. Refused when the two have parted.
-pub(crate) fn prepare(db: &Db, root: &Path, pb: &Playbook, gb: &GoalBranch, actor: &Actor) -> Result<GoalBranch> {
+/// brought up to origin's when origin is ahead. Refused when the two have parted. Without `push`
+/// origin is neither written nor asked: what this checkout last saw of it counts (NIT-807).
+pub(crate) fn prepare(db: &Db, root: &Path, pb: &Playbook, gb: &GoalBranch, push: bool, actor: &Actor) -> Result<GoalBranch> {
     let local = format!("refs/heads/{}", gb.branch);
     let remote = format!("refs/remotes/origin/{}", gb.branch);
     let origin = playbook::has_origin(root);
-    if origin {
+    if origin && push {
         git_remote(root, &["fetch", "--quiet", "origin", &gb.branch]).ok();
     }
     let have_local = rev(root, &local).ok();
@@ -635,7 +637,7 @@ pub(crate) fn prepare(db: &Db, root: &Path, pb: &Playbook, gb: &GoalBranch, acto
             let base = pb.integration_branch();
             let from = crate::land::refuse_stray(root, base).with_context(|| format!("{} was not made", gb.branch))?;
             git(root, &["branch", &gb.branch, &from])?;
-            if origin {
+            if origin && push {
                 git_remote(root, &["push", "--quiet", "origin", &format!("{from}:{local}")]).with_context(|| format!("pushing the new {}", gb.branch))?;
             }
             db.conn.execute("UPDATE goal_branch SET created_at = ?2, created_from = ?3, checkpoint_head = COALESCE(checkpoint_head, ?3) WHERE goal_id = ?1", params![gb.goal, now(), from])?;
@@ -659,12 +661,13 @@ pub(crate) fn prepare(db: &Db, root: &Path, pb: &Playbook, gb: &GoalBranch, acto
     Ok(db.goal_branch(gb.goal)?.unwrap_or_else(|| gb.clone()))
 }
 
-/// Moves the goal branch from `from` to `to` (refused when it moved meanwhile) and pushes it.
+/// Moves the goal branch from `from` to `to` (refused when it moved meanwhile) and, with `push`,
+/// pushes it.
 /// A push that fails is a warning: the branch moved here, and the next push takes it along.
-pub(crate) fn advance(root: &Path, gb: &GoalBranch, from: &str, to: &str) -> Result<Option<String>> {
+pub(crate) fn advance(root: &Path, gb: &GoalBranch, from: &str, to: &str, push: bool) -> Result<Option<String>> {
     let local = format!("refs/heads/{}", gb.branch);
     git(root, &["update-ref", &local, to, from]).with_context(|| format!("{} moved while this land ran; land again", gb.branch))?;
-    if !playbook::has_origin(root) {
+    if !push || !playbook::has_origin(root) {
         return Ok(None);
     }
     Ok(git_remote(root, &["push", "--quiet", "origin", &format!("{to}:{local}")]).err().map(|e| format!("{} moved here but the push failed: {}", gb.branch, crate::land::first_line(&e))))
@@ -843,6 +846,7 @@ pub fn checkpoint(db: &mut Db, config: &crate::Config, goal: i64, dir: &str, ven
         bail!("goal {goal}'s branch lives in {}, not {}", gb.repo, root.display());
     }
     let pb = Playbook::load(&root)?;
+    let push = !crate::publication::keeps_local(db, &root, project.as_deref())?;
     let cp = match db.open_checkpoint(goal)? {
         Some(cp) => cp,
         None => {
@@ -851,8 +855,8 @@ pub fn checkpoint(db: &mut Db, config: &crate::Config, goal: i64, dir: &str, ven
             }
             let lock = crate::land::Lock::try_take(&lock_path(&root, goal)?, &format!("goal {goal} checkpoint"), false)?
                 .with_context(|| format!("another land into {} is running; open the checkpoint once it is done", gb.branch))?;
-            let gb = prepare(db, &root, &pb, &gb, actor)?;
-            if let Flow::Red(why) = merge_main(db, &root, &pb, &gb, actor)? {
+            let gb = prepare(db, &root, &pb, &gb, push, actor)?;
+            if let Flow::Red(why) = merge_main(db, &root, &pb, &gb, push, actor)? {
                 bail!("{} cannot take main: {why}", gb.branch);
             }
             let gb = db.goal_branch(goal)?.expect("open");
@@ -896,7 +900,7 @@ pub enum Flow {
 /// Merges the integration branch into the goal branch, checks the merge at item level, and moves
 /// the branch; on a conflict or failed checks, turns it red instead and files the fix on the goal.
 /// The caller holds the goal's lock.
-pub(crate) fn merge_main(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranch, actor: &Actor) -> Result<Flow> {
+pub(crate) fn merge_main(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranch, push: bool, actor: &Actor) -> Result<Flow> {
     let base = pb.integration_branch();
     // Only main as origin has it or Nitely landed it: a stray local commit is merged into no goal
     // branch, nor pushed with one (NIT-762). Said on the goal; its branch stays as it is.
@@ -917,7 +921,7 @@ pub(crate) fn merge_main(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranc
         return Ok(Flow::Red(gb.red_reason.clone().unwrap_or_default()));
     }
     if is_ancestor(root, &head, &main) {
-        if let Some(warning) = advance(root, gb, &head, &main)? {
+        if let Some(warning) = advance(root, gb, &head, &main, push)? {
             db.log_event(actor, None, None, "goal_branch", &warning)?;
         }
         if gb.state == "red" {
@@ -944,7 +948,7 @@ pub(crate) fn merge_main(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranc
         return Ok(Flow::Red(why));
     }
     let merged = rev(&wt, "HEAD")?;
-    if let Some(warning) = advance(root, gb, &head, &merged)? {
+    if let Some(warning) = advance(root, gb, &head, &merged, push)? {
         db.log_event(actor, None, None, "goal_branch", &warning)?;
     }
     if gb.state == "red" {
@@ -1030,14 +1034,20 @@ fn turn_red(db: &mut Db, root: &Path, gb: &GoalBranch, main: &str, why: &str, fi
 
 /// After a land on main: main merged into each open goal branch of the repo that does not hold it,
 /// each under its goal's lock (a goal whose lock is held is skipped: its item land merges main in
-/// itself). What happened, one line per goal branch that moved or turned red.
-pub fn flow_main_in(db: &mut Db, root: &Path, actor: &Actor) -> Vec<String> {
+/// itself). What happened, one line per goal branch that moved or turned red. `push` is whether the
+/// land it follows pushed main: a goal branch never publishes a main that was kept local (NIT-807).
+pub fn flow_main_in(db: &mut Db, root: &Path, push: bool, actor: &Actor) -> Vec<String> {
     let Ok(branches) = db.goal_branches_in(root) else { return vec![] };
     let Ok(pb) = Playbook::load(root) else { return vec![] };
     let mut out = Vec::new();
     for gb in branches.into_iter().filter(|g| g.created_at.is_some()) {
         let Ok(Some(_lock)) = lock_path(root, gb.goal).and_then(|p| crate::land::Lock::try_take(&p, &format!("goal {} main merge", gb.goal), false)) else { continue };
-        let flowed = prepare(db, root, &pb, &gb, actor).and_then(|gb| merge_main(db, root, &pb, &gb, actor));
+        let flowed = (|| {
+            let project = db.goal(gb.goal)?.map(|g| g.project);
+            let push = push && !crate::publication::keeps_local(db, root, project.as_deref())?;
+            let gb = prepare(db, root, &pb, &gb, push, actor)?;
+            merge_main(db, root, &pb, &gb, push, actor)
+        })();
         match flowed {
             Ok(Flow::Current) => {}
             Ok(Flow::FastForwarded(to)) => out.push(format!("{} moved to main at {}", gb.branch, short(&to))),
@@ -1051,10 +1061,11 @@ pub fn flow_main_in(db: &mut Db, root: &Path, actor: &Actor) -> Vec<String> {
 
 /// Before an item lands into its goal branch: main merged in when it moved, and the red branch's
 /// rule. A red branch takes only the item that contains the main that turned it red.
-pub(crate) fn before_item_land(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranch, key: &str, item_head: &str, actor: &Actor) -> Result<GoalBranch> {
-    let gb = prepare(db, root, pb, gb, actor)?;
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn before_item_land(db: &mut Db, root: &Path, pb: &Playbook, gb: &GoalBranch, key: &str, item_head: &str, push: bool, actor: &Actor) -> Result<GoalBranch> {
+    let gb = prepare(db, root, pb, gb, push, actor)?;
     if gb.state == "green" {
-        if let Flow::Red(why) = merge_main(db, root, pb, &gb, actor)? {
+        if let Flow::Red(why) = merge_main(db, root, pb, &gb, push, actor)? {
             let gb = db.goal_branch(gb.goal)?.expect("open");
             bail!("{} cannot take main ({why}), so it is red and its item lands wait; {} is filed to fix it", gb.branch, gb.red_issue.unwrap_or_default());
         }
@@ -1116,7 +1127,7 @@ pub(crate) fn checkpoint_landed(db: &mut Db, root: &Path, key: &str, actor: &Act
 
 /// After a gate of `key` failed (its submit's or its land's): when `key` is a checkpoint and the
 /// gate did fail (not ran out of time), the bisect, and what it found or why it stopped.
-pub(crate) fn after_failed_gate(db: &mut Db, root: &Path, key: &str, gate: &GateResult, actor: &Actor) -> Option<String> {
+pub(crate) fn after_failed_gate(db: &mut Db, root: &Path, key: &str, gate: &GateResult, push: bool, actor: &Actor) -> Option<String> {
     if gate.passed || gate.skipped.is_some() || gate.timed_out().is_some() {
         return None;
     }
@@ -1124,7 +1135,7 @@ pub(crate) fn after_failed_gate(db: &mut Db, root: &Path, key: &str, gate: &Gate
         return None;
     }
     let pb = Playbook::load(root).ok()?;
-    Some(match bisect(db, root, &pb, key, gate, actor) {
+    Some(match bisect(db, root, &pb, key, gate, push, actor) {
         Ok(said) => said,
         Err(e) => format!("the checkpoint's bisect stopped: {e:#}"),
     })
@@ -1135,7 +1146,7 @@ pub(crate) fn after_failed_gate(db: &mut Db, root: &Path, key: &str, gate: &Gate
 /// the next without it. One bad item in k costs at most ceil(log2(k + 1)) more full runs, and one
 /// more to see its failure again: a failure that does not repeat was a flaky test (NIT-713). When every
 /// item's commit passes, only the merge with main fails, and nothing is reverted.
-pub(crate) fn bisect(db: &mut Db, root: &Path, pb: &Playbook, key: &str, failed: &GateResult, actor: &Actor) -> Result<String> {
+pub(crate) fn bisect(db: &mut Db, root: &Path, pb: &Playbook, key: &str, failed: &GateResult, push: bool, actor: &Actor) -> Result<String> {
     let cp = db.checkpoint_of_issue(key)?.context("not a checkpoint")?;
     let gb = db.goal_branch(cp.goal)?.context("the goal's branch is closed")?;
     let items: Vec<Item> = db.goal_items_waiting(cp.goal)?.into_iter().filter(|i| is_ancestor(root, &i.to, &cp.head)).collect();
@@ -1224,7 +1235,9 @@ pub(crate) fn bisect(db: &mut Db, root: &Path, pb: &Playbook, key: &str, failed:
     // The revert, under the goal's lock: nothing else moves the goal branch meanwhile.
     let lock = crate::land::Lock::try_take(&lock_path(root, cp.goal)?, &format!("{key} bisect"), false)?
         .with_context(|| format!("another land into {} is running; the bisect found {} but could not revert it", gb.branch, bad.issue))?;
-    let gb = prepare(db, root, pb, &gb, actor)?;
+    // Hours of gates may have passed: the policy as it is now.
+    let push = push && crate::publication::may_push(db, root, key);
+    let gb = prepare(db, root, pb, &gb, push, actor)?;
     let head = rev(root, &format!("refs/heads/{}", gb.branch))?;
     let wt = work_tree(root, pb, cp.goal, &head)?;
     let message = format!("Revert {} on {}: it fails the full gate at checkpoint {key}", bad.issue, gb.branch);
@@ -1234,7 +1247,7 @@ pub(crate) fn bisect(db: &mut Db, root: &Path, pb: &Playbook, key: &str, failed:
         bail!("the bisect found {}, but reverting it on {} did not apply cleanly ({}); revert it there by hand", bad.issue, gb.branch, crate::land::first_line(&e));
     }
     let to = rev(&wt, "HEAD")?;
-    let warning = advance(root, &gb, &head, &to)?;
+    let warning = advance(root, &gb, &head, &to, push)?;
     drop(lock);
     db.conn.execute("UPDATE goal_branch_item SET reverted_at = ?2 WHERE id = ?1", params![bad.id, now()])?;
     let why = format!(
@@ -1421,6 +1434,68 @@ commands = { fake = ["{sh}", "-c", "cat > /dev/null; case \"$(git diff --name-on
             let n: i64 = self.db.conn.query_row("SELECT COUNT(*) FROM event WHERE issue_key = ?1 AND summary LIKE ?2", params![key, format!("%{text}%")], |r| r.get(0)).unwrap();
             n > 0
         }
+    }
+
+    /// `submit --local` and `land --no-push` leave origin as it was on the goal path too (NIT-807):
+    /// when they make the goal branch, when main flows into it, and when an item moves it. So does
+    /// all of a local-only project (NIT-806). A land that pushes still pushes.
+    #[test]
+    fn a_local_submit_or_land_through_a_goal_branch_changes_nothing_on_origin() {
+        let mut f = fixture("goal-local", true);
+        let remote = f.base.join("remote.git");
+        let refs = || sh(&remote, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let submit_local = |f: &mut Fixture, wt: &Path| {
+            let dir = wt.to_string_lossy().into_owned();
+            let opts = SubmitOptions { dir: &dir, issue_key: None, skip_review: false, local_only: true, batch: false, solution: None, solution_commit: None, solution_patch_id: None };
+            submit(&mut f.db, &crate::Config::default(), &opts, &f.actor).unwrap()
+        };
+        let land_local = |f: &mut Fixture, key: &str| {
+            let dir = f.repo.to_string_lossy().into_owned();
+            let opts = LandOptions { dir: &dir, issue_key: key, push: false, keep: false, break_lock: false };
+            land(&mut f.db, &crate::Config::default(), &opts, &f.actor).unwrap()
+        };
+        let before = refs();
+
+        // The item started before its goal had a branch, so its own land makes the branch.
+        let a = f.issue("A", Some(f.goal));
+        let wt = f.work(&a, "a.txt", "a\n");
+        f.db.enable_goal_branch(f.goal, &f.repo, None, Some(10), &f.actor).unwrap();
+        let submitted = submit_local(&mut f, &wt);
+        let landed = submitted.land.unwrap();
+        assert!(landed.landed && landed.pushed.is_none(), "{landed:?}");
+        assert!(landed.destination.as_deref().unwrap().contains("nothing is pushed"), "{landed:?}");
+        assert!(f.has("goal-1", "a.txt"));
+        assert_eq!(refs(), before, "submit --local");
+
+        // Main moves, kept here, and flows into the goal branch; then another item lands into it.
+        let c = f.issue("C", None);
+        let wt = f.work(&c, "c.txt", "c\n");
+        submit_local(&mut f, &wt);
+        let landed = land_local(&mut f, &c);
+        assert!(landed.landed && landed.goals.iter().any(|g| g.contains("goal-1")), "{landed:?}");
+        let b = f.issue("B", Some(f.goal));
+        f.work(&b, "b.txt", "b\n");
+        assert!(land_local(&mut f, &b).landed);
+        assert!(["a.txt", "b.txt", "c.txt"].iter().all(|file| f.has("goal-1", file)));
+        assert_eq!(refs(), before, "land --no-push");
+
+        // A local-only project's item and checkpoint, asked for with no flag.
+        crate::publication::set_for_test(&mut f.db, "NIT", true);
+        let d = f.issue("D", Some(f.goal));
+        let wt = f.work(&d, "d.txt", "d\n");
+        assert!(f.submit(&wt).land.unwrap().landed);
+        let opened = checkpoint(&mut f.db, &crate::Config::default(), f.goal, &f.repo.to_string_lossy(), Some("claude"), &f.actor).unwrap();
+        assert_eq!(opened.items.len(), 3);
+        assert_eq!(refs(), before, "a local-only project");
+
+        // Pushing again, the next item takes the goal branch to origin.
+        crate::publication::set_for_test(&mut f.db, "NIT", false);
+        let e = f.issue("E", Some(f.goal));
+        f.work(&e, "e.txt", "e\n");
+        let landed = f.land(&e);
+        assert!(landed.landed && landed.pushed == Some(true), "{landed:?}");
+        assert_eq!(sh(&remote, &["rev-parse", "goal-1"]), f.head("goal-1"));
+        std::fs::remove_dir_all(&f.base).ok();
     }
 
     #[test]
@@ -1850,7 +1925,7 @@ test_patterns = [\"src/**/*.test.ts\"]
             sh(&wt, &["add", "."]);
             sh(&wt, &["commit", "-q", "-m", name]);
             let to = rev(&wt, "HEAD").unwrap();
-            advance(&f.repo, &gb, &from, &to).unwrap();
+            advance(&f.repo, &gb, &from, &to, true).unwrap();
             let key = f.issue(name, Some(f.goal));
             item_landed(&mut f.db, &gb, &key, &from, &to, &f.actor).unwrap();
             keys.push(key);
@@ -2039,7 +2114,7 @@ test_patterns = [\"src/**/*.test.ts\"]
         crate::playbook::git(&f.repo, &["update-ref", "-d", &crate::land::landed_ref("main")]).ok();
 
         // The goal branch's refresh refuses and says so on the goal.
-        let said = flow_main_in(&mut f.db, &f.repo, &f.actor);
+        let said = flow_main_in(&mut f.db, &f.repo, true, &f.actor);
         assert!(said.iter().any(|s| s.contains("1 commit Nitely did not land") && s.contains(&short_stray) && s.contains("Half-done work")), "{said:?}");
         assert_eq!((f.head("goal-1"), f.head("origin/goal-1")), (goal_before, origin_goal_before), "nothing merged or pushed");
         let logged: i64 = f.db.conn.query_row("SELECT COUNT(*) FROM event WHERE type = 'goal_branch' AND summary LIKE ?1", [format!("%{short_stray}%")], |r| r.get(0)).unwrap();

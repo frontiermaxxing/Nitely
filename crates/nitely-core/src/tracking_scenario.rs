@@ -81,7 +81,7 @@ fn a_tracking_project_lands_markdown_with_no_lane_run_and_no_review() {
     std::fs::create_dir_all(qwt.join("sources/2026")).unwrap();
     std::fs::write(qwt.join("summary.md"), &long).unwrap();
     std::fs::write(qwt.join("sources/2026/scan.bin"), [0u8, 159, 146, 150, 0, 1]).unwrap();
-    let quick = crate::quick::land(&mut db, &config, &started.worktree, None, &agent).unwrap();
+    let quick = crate::quick::land(&mut db, &config, &started.worktree, None, false, &agent).unwrap();
     assert!(quick.small && quick.landed, "{quick:?}");
     assert_eq!(db.issue(&b.key).unwrap().unwrap().state, "Done");
     assert_eq!(g(&remote, &["cat-file", "-t", "main:sources/2026/scan.bin"]), "blob");

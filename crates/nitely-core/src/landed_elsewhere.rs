@@ -106,6 +106,9 @@ pub fn record(db: &mut Db, root: &Path, key: &str, evidence: Option<&str>, actor
             told.push_str(&format!("; {left}"));
         }
     }
+    if crate::publication::keeps_local(db, root, issue.project.as_deref())? {
+        return Ok(Some(told));
+    }
     match crate::remote::close_pr(&root.to_string_lossy(), &branch, &why) {
         Ok(Some(url)) => told.push_str(&format!("; closed {url}")),
         Ok(None) => {}

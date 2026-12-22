@@ -129,7 +129,8 @@ pub struct SubmitOptions<'a> {
     pub issue_key: Option<&'a str>,
     /// Skip the review; the change then waits for a human.
     pub skip_review: bool,
-    /// Skip the push and pull request (for a dry run or a repo without a remote).
+    /// Skip the push and pull request (for a dry run or a repo without a remote). A local-only
+    /// project's submit always does (publication.rs).
     pub local_only: bool,
     /// May wait for a review batch when the playbook batches reviews: only a submit that runs in
     /// the background, where nobody waits on it.
@@ -191,6 +192,10 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         refuse_outside_repo(&issue, own && ahead.trim() != "0")?;
     }
     crate::project_modes::apply_issue(db, &key, &mut pb)?;
+    let keeps_local = crate::publication::keeps_local(db, &root, issue.project.as_deref())?;
+    let asked_local = opts.local_only;
+    let opts = &SubmitOptions { local_only: asked_local || keeps_local, ..*opts };
+    crate::publication::note_submitted(db, &key, opts.local_only)?;
     // A Tracking project checks nothing (NIT-739): no classification, gate, review or pull request.
     // What is handed in lands now; the person's approval and blocked paths still apply.
     let tracking = crate::project_modes::tracking_issue(db, &key)?;
@@ -220,7 +225,7 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         if quick {
             bail!("{key} is an item of a goal that lands through {}: submit it", gb.branch);
         }
-        return submit_into_goal(db, config, &issue, &root, &worktree, &branch, &gb.branch, opts.local_only, actor);
+        return submit_into_goal(db, config, &issue, &root, &worktree, &branch, &gb.branch, asked_local, actor);
     }
     crate::submodules::check_pointers(&pb, &worktree)?;
     let wt = worktree.to_string_lossy().into_owned();
@@ -304,7 +309,7 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         // A goal's checkpoint: the item at fault is found, reverted on the goal branch and sent
         // back, and the next checkpoint opened (goal_branch.rs).
         let stopped = out.gate.results.iter().any(|r| r.output.starts_with(crate::lanes::GATE_STOPPED));
-        if let Some(said) = (!stopped).then(|| crate::goal_branch::after_failed_gate(db, &root, &issue.key, &out.gate, actor)).flatten() {
+        if let Some(said) = (!stopped).then(|| crate::goal_branch::after_failed_gate(db, &root, &issue.key, &out.gate, !local_only, actor)).flatten() {
             db.add_note(&issue.key, &said, "goal_branch", actor)?;
             out.next = format!("{said}. {}", out.next);
             out.state = db.issue(&issue.key)?.map(|i| i.state).unwrap_or_default();
@@ -518,6 +523,9 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         body = format!("{closes}\n\n{body}");
     }
     // A quick change has no pull request: land pushes the integration branch. Nor does a Tracking one.
+    // The gate and review can take long: a project made local-only meanwhile pushes nothing.
+    let keeps_local = keeps_local || !crate::publication::may_push(db, &root, &issue.key);
+    let local_only = local_only || keeps_local;
     if !local_only && !out.quick && !tracking {
         match push(&pb, &worktree, &branch) {
             Ok(()) => out.pushed = true,
@@ -536,6 +544,7 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         (None, Some(e)) => format!("No pull request: {e}"),
         _ if no_origin => "Not pushed: the repo has no origin remote, so the change stays in it.".into(),
         _ if tracking && !local_only => "No pull request: a Tracking project lands on the integration branch directly.".into(),
+        _ if keeps_local => format!("Not pushed: {}.", crate::publication::WHY),
         _ => "Not pushed (local only).".into(),
     };
     let by = |r: &Review| match (r.batched_with(), &r.reused) {
@@ -670,7 +679,7 @@ fn submit_as(db: &mut Db, config: &crate::Config, opts: &SubmitOptions, quick: b
         // Nitely lands it, as it does an approved change: what the land and its queue log is
         // Nitely's, not the agent's, who may be on another issue by the time it runs (NIT-273).
         let lander = Actor::Agent(crate::land::AUTO_LANDER.into());
-        let landed = crate::land::land_now(db, config, &issue.key, &root_dir, !local_only, &lander);
+        let landed = crate::land::land_now(db, config, &issue.key, &root_dir, !(asked_local || no_origin), &lander);
         let (state, next) = crate::land::after_auto_land(db, &issue.key, &landed, &lander)?;
         out.state = state;
         out.next = next;
@@ -2965,7 +2974,7 @@ VERDICT: findings
             let issue = f.db.create_issue(&crate::quick::new_issue("NIT", title, "claude"), &f.actor).unwrap();
             let started = crate::quick::start(&f.db, &f.repo, &issue, "claude", &f.actor).unwrap();
             std::fs::write(Path::new(&started.worktree).join(file), text).unwrap();
-            (issue.key, crate::quick::land(&mut f.db, &f.config, &started.worktree, None, &f.actor).unwrap())
+            (issue.key, crate::quick::land(&mut f.db, &f.config, &started.worktree, None, false, &f.actor).unwrap())
         };
 
         let (readme, landed) = quick(&mut f, "Fix the readme typo", "notes/readme.txt", "Read me first.\n");

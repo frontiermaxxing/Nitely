@@ -333,7 +333,8 @@ own, and the app signs each approved patch, as today.
   Managed submodules may be present when every pointer matches the original fork, submitted head
   and integration baseline. Pointer, submodule URL, or management-policy changes stay separate.
   Reduced verification plans also land individually. So does a land that is not
-  to be pushed (`--no-push`), since a stack is pushed as one. A land of one change alone that finds
+  to be pushed (`--no-push`), since a stack is pushed as one. A project that keeps its changes on
+  this computer (docs/local-only.md) queues and batches as any other, and pushes none of it. A land of one change alone that finds
   changes queued behind it when it finishes lands them too, still under its lock, unless it was kept
   local (their push would publish it).
 - **Who runs it.** No resident process. Whichever `land` call finds the land lock free runs the

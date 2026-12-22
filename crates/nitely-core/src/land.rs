@@ -34,6 +34,9 @@ pub struct Landed {
     pub approval: Option<String>,
     pub gate: Option<GateResult>,
     pub pushed: Option<bool>,
+    /// Where it lands, decided before it runs (publication.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
     pub warnings: Vec<String>,
     /// Files left conflicted by a rebase that stopped.
     pub conflicts: Vec<String>,
@@ -73,12 +76,14 @@ pub struct Landed {
     pub(crate) own_tip: Option<String>,
 }
 
+#[derive(Clone, Copy)]
 pub struct LandOptions<'a> {
     /// Where the land was asked from. The repo linked to the issue's project wins; this directory's
     /// repo counts when none is (see `playbook::repo_for_issue`).
     pub dir: &'a str,
     pub issue_key: &'a str,
-    /// Push the integration branch to origin (and delete the landed remote branch).
+    /// Push the integration branch to origin (and delete the landed remote branch). A local-only
+    /// project's land pushes nothing whatever this says (publication.rs).
     pub push: bool,
     /// Keep the task's worktree and branch after landing.
     pub keep: bool,
@@ -114,6 +119,11 @@ pub fn land(db: &mut Db, config: &crate::Config, opts: &LandOptions, actor: &Act
     // This land is the issue's land now: a `land --after` job still waiting for it ends (NIT-513).
     // A job's own land runs with its row `landing`, so it is not one of them.
     crate::land_job::end_waiting(db, &issue.key, "landed directly instead")?;
+    let keeps_local = crate::publication::keeps_local(db, &root, issue.project.as_deref())?;
+    // A project that keeps everything here queues, batches and drains its queue as any other;
+    // only a land kept local by itself stays out of a queue that pushes.
+    let queues = opts.push || keeps_local;
+    let opts = &LandOptions { push: opts.push && !keeps_local, ..*opts };
     // An item of a goal with a goal branch lands into that branch, with item checks (goal_branch.rs);
     // one that moves a submodule pointer is taken off it and lands here alone (NIT-746).
     let found = branch_of(&root, &issue.key).ok();
@@ -126,17 +136,18 @@ pub fn land(db: &mut Db, config: &crate::Config, opts: &LandOptions, actor: &Act
     }
     // With `[land] batch`, a change that may land with others waits in the queue (land_queue.rs).
     // One that is not to be pushed lands alone: a stack is pushed as one.
-    if opts.push && crate::land_queue::lands_alone(db, &root, &pb, &issue.key)?.is_none() {
+    if queues && crate::land_queue::lands_alone(db, &root, &pb, &issue.key)?.is_none() {
         return crate::land_queue::land(db, &root, &issue.key, opts, actor);
     }
     // One that lands alone (a goal's checkpoint) takes its turn in the same line when others are
     // landing: the queue runs it alone when it reaches the front (NIT-586).
-    if crate::land_rules::alone_waits_in_line(opts.push, opts.break_lock, held_by_live_land(&root), crate::land_queue::has_waiting(db, &root)?) {
+    if crate::land_rules::alone_waits_in_line(queues, opts.break_lock, held_by_live_land(&root), crate::land_queue::has_waiting(db, &root)?) {
         return crate::land_queue::land(db, &root, &issue.key, opts, actor);
     }
     let _telemetry = crate::performance_attribution::Scope::new(db, crate::performance_attribution::Context { project: issue.project.clone(), issue: Some(issue.key.clone()), ..Default::default() });
     let base = pb.integration_branch().to_string();
     let mut report = Landed { issue: issue.key.clone(), base: base.clone(), ..Default::default() };
+    say_destination(db, &root, &issue.key, opts, actor, &mut report)?;
 
     let lock = match Lock::take(&lock_path(&root)?, &issue.key, opts.break_lock) {
         Ok(lock) => lock,
@@ -171,7 +182,7 @@ pub fn land(db: &mut Db, config: &crate::Config, opts: &LandOptions, actor: &Act
     // A checkpoint whose full gate failed: the item at fault is found, reverted on the goal branch
     // and sent back, still under the lock (as the land queue bisects its stack).
     if let (Err(_), Some(gate)) = (&result, report.gate.clone()) {
-        report.goals.extend(crate::goal_branch::after_failed_gate(db, &root, &issue.key, &gate, actor));
+        report.goals.extend(crate::goal_branch::after_failed_gate(db, &root, &issue.key, &gate, opts.push, actor));
     }
     // Still under the lock, so the next land cannot change the main checkout mid-build; and, in
     // large-repo mode, with the checkout held from build requests.
@@ -192,7 +203,7 @@ pub fn land(db: &mut Db, config: &crate::Config, opts: &LandOptions, actor: &Act
     // Changes that queued while this land held the lock land now, under it: their own lands may
     // have stopped waiting. Not after a land kept local (--no-push): their push would publish it.
     drop(_telemetry);
-    let kept_local = !opts.push && playbook::has_origin(&root);
+    let kept_local = !queues && playbook::has_origin(&root);
     let mut queue_ran = false;
     if !kept_local && crate::land_queue::has_waiting(db, &root).unwrap_or(false) {
         queue_ran = true;
@@ -209,13 +220,25 @@ pub fn land(db: &mut Db, config: &crate::Config, opts: &LandOptions, actor: &Act
         report.warnings.extend(ran.iter().filter(|r| !r.ok).map(|r| format!("the after-land step `{}` failed; the land stands", r.command)));
         report.after.extend(ran);
         // Main moved: it flows into each open goal branch (goal_branch.rs).
-        report.goals.extend(crate::goal_branch::flow_main_in(db, &root, actor));
+        report.goals.extend(crate::goal_branch::flow_main_in(db, &root, opts.push, actor));
     }
     // The steps that ran after the land was recorded go on its timeline too.
     if result.is_ok() {
         log_after_steps(db, actor, &issue.key, &report.after[recorded..])?;
     }
     Ok(report)
+}
+
+/// Puts on the land's result where it goes and, when origin gets nothing of it, says so on the
+/// issue before anything runs.
+pub(crate) fn say_destination(db: &Db, root: &Path, key: &str, opts: &LandOptions, actor: &Actor, report: &mut Landed) -> Result<()> {
+    let origin = playbook::has_origin(root);
+    let to = crate::publication::destination(&report.base, origin, opts.push);
+    if origin && !opts.push {
+        db.log_event(actor, Some(key), None, "status", &format!("Lands into {to}"))?;
+    }
+    report.destination = Some(to);
+    Ok(())
 }
 
 /// The queue already owns the repository lock; a changed mode can require an individual land.
@@ -225,10 +248,12 @@ pub(crate) fn queued_alone(db: &mut Db, root: &Path, key: &str, opts: &LandOptio
     crate::project_modes::apply_issue(db, key, &mut pb)?;
     let _telemetry = crate::performance_attribution::Scope::new(db, crate::performance_attribution::Context { project: issue.project.clone(), issue: Some(key.into()), ..Default::default() });
     let mut report = Landed { issue: key.into(), base: pb.integration_branch().into(), ..Default::default() };
+    let opts = &LandOptions { push: opts.push && !crate::publication::keeps_issue_local(db, root, key)?, ..*opts };
+    say_destination(db, root, key, opts, actor, &mut report)?;
     let result = reviewed_first(db, root, key, actor).and_then(|()| run(db, root, &pb, key, opts, actor, &mut report, None));
     // A checkpoint that waited its turn in the queue is bisected as `land` would (NIT-586).
     if let (Err(_), Some(gate)) = (&result, report.gate.clone()) {
-        report.goals.extend(crate::goal_branch::after_failed_gate(db, root, key, &gate, actor));
+        report.goals.extend(crate::goal_branch::after_failed_gate(db, root, key, &gate, opts.push, actor));
     }
     match result {
         Ok(()) => {
@@ -260,6 +285,7 @@ fn reviewed_first(db: &mut Db, root: &Path, key: &str, actor: &Actor) -> Result<
 fn land_into_goal(db: &mut Db, root: &Path, issue: &IssueRecord, opts: &LandOptions, actor: &Actor, gb: crate::goal_branch::GoalBranch) -> Result<Landed> {
     let _telemetry = crate::performance_attribution::Scope::new(db, crate::performance_attribution::Context { project: issue.project.clone(), issue: Some(issue.key.clone()), ..Default::default() });
     let mut report = Landed { issue: issue.key.clone(), base: gb.branch.clone(), goal_branch: Some(gb.branch.clone()), ..Default::default() };
+    say_destination(db, root, &issue.key, opts, actor, &mut report)?;
     // A checkpoint's main merge or another item's land holds the goal branch for minutes: the item
     // waits its turn instead of failing its submit (NIT-578). A lock whose land is gone is taken over.
     // Items take it in the order they came, and wait on while it moves from land to land: only one
@@ -311,7 +337,7 @@ fn land_into_goal(db: &mut Db, root: &Path, issue: &IssueRecord, opts: &LandOpti
 fn item_hop(db: &mut Db, root: &Path, pb: &Playbook, issue: &IssueRecord, opts: &LandOptions, actor: &Actor, gb: &crate::goal_branch::GoalBranch, report: &mut Landed) -> Result<()> {
     let (branch, _) = branch_of(root, &issue.key)?;
     let item_head = rev(root, &branch)?;
-    let gb = crate::goal_branch::before_item_land(db, root, pb, gb, &issue.key, &item_head, actor)?;
+    let gb = crate::goal_branch::before_item_land(db, root, pb, gb, &issue.key, &item_head, opts.push, actor)?;
     run(db, root, pb, &issue.key, opts, actor, report, Some(&gb))
 }
 
@@ -584,7 +610,9 @@ pub fn land_on_approval(db: &mut Db, config: &crate::Config, key: &str, dir: &st
         return Ok(None);
     }
     let actor = Actor::Agent(AUTO_LANDER.into());
-    let landed = land_now(db, config, key, &root.to_string_lossy(), true, &actor);
+    // What was submitted as local lands local: the approval is of the change, not of a push.
+    let push = !crate::publication::submitted_local(db, key)?;
+    let landed = land_now(db, config, key, &root.to_string_lossy(), push, &actor);
     after_auto_land(db, key, &landed, &actor)?;
     landed.map(Some)
 }
@@ -837,7 +865,8 @@ pub(crate) fn stray_commits(root: &Path, base: &str, tip: &str) -> Result<Vec<St
             match git_remote(root, &["ls-remote", "--heads", "origin", base]) {
                 // Nothing published and nothing landed: no commit here is explained yet.
                 Ok(heads) if heads.trim().is_empty() => bail!(
-                    "origin has no {base} yet and Nitely has landed nothing on it here, so it cannot tell the commits on {base} from stray ones; push {base} to origin yourself once (`git push -u origin {base}`), then try again"
+                    "origin has no {base} yet and Nitely has landed nothing on it here, so it cannot tell the commits on {base} from stray ones; push {base} to origin yourself once (`git push -u origin {base}`), or, to keep it on this computer, accept it yourself as it is (`git update-ref {} {base}`), then try again",
+                    landed_ref(base)
                 ),
                 _ => bail!(
                     "Nitely cannot tell which commits on {base} origin has: there is no {remote} here and fetching it failed ({}); fetch origin, then try again",
@@ -863,12 +892,13 @@ pub(crate) fn refuse_stray(root: &Path, base: &str) -> Result<String> {
     }
     let n = stray.len();
     bail!(
-        "{base} has {n} commit{} Nitely did not land: {}. {} neither on origin nor landed by Nitely, so Nitely uses none of {base} until it is explained, and leaves {base} as it is: push {} if {} there, or take {} off {base} yourself",
+        "{base} has {n} commit{} Nitely did not land: {}. {} neither on origin nor landed by Nitely, so Nitely uses none of {base} until it is explained, and leaves {base} as it is: push {} if {} there (or, to keep it on this computer, accept {base} as it is with `git update-ref {} {base}`), or take {} off {base} yourself",
         if n == 1 { "" } else { "s" },
         stray.join("; "),
         if n == 1 { "It is" } else { "They are" },
         if n == 1 { "it" } else { "them" },
         if n == 1 { "it belongs" } else { "they belong" },
+        landed_ref(base),
         if n == 1 { "it" } else { "them" },
     );
 }
@@ -1285,6 +1315,8 @@ fn run(db: &mut Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, a
     crate::verification::check_gate_authority(db,root,&worktree,key,report.gate.as_ref().expect("gate recorded"))?;
     report.approval = Some(check_approval(db, &Playbook::load(root)?, key, &worktree, &before, &branch)?);
 
+    // The gate can take long: a project made local-only meanwhile pushes nothing (NIT-806).
+    let push = push && crate::publication::may_push(db, root, key);
     if push {
         // The pull request should show the commits that land, not the ones from before the rebase:
         // the submodules' rebased task branches first, so its pointers resolve.
@@ -1323,6 +1355,10 @@ fn run(db: &mut Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, a
     report.landed_from = Some(before.clone());
     report.head = Some(git(root, &["rev-parse", "--short", "HEAD"])?.trim().to_string());
 
+    let push = push && crate::publication::may_push(db, root, key);
+    if opts.push && !push && playbook::has_origin(root) {
+        report.destination = Some(crate::publication::destination(&base, true, false));
+    }
     // A submodule's branch is pushed before the repo that points into it; when it cannot be, the
     // repo stays unpushed too, so its remote never points at a commit nobody can fetch.
     let push = if push && !pb.submodules.is_empty() {
@@ -1368,17 +1404,18 @@ fn run(db: &mut Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, a
 fn land_item(db: &Db, root: &Path, pb: &Playbook, key: &str, opts: &LandOptions, actor: &Actor, gb: &crate::goal_branch::GoalBranch, worktree: &Path, branch: &str, temporary: bool, before: &str, head: &str, report: &mut Landed) -> Result<()> {
     report.approval = Some(check_item(db, key, &Playbook::load(root)?, worktree, &report.base, gb)?);
     report.commits = git(root, &["log", "--oneline", &format!("{before}..{head}")])?.lines().map(str::to_string).collect();
-    let warning = crate::goal_branch::advance(root, gb, before, head)?;
+    let push = opts.push && crate::publication::may_push(db, root, key);
+    let warning = crate::goal_branch::advance(root, gb, before, head, push)?;
     report.landed = true;
     report.landed_from = Some(before.to_string());
     report.landed_to = Some(head.to_string());
     report.head = Some(git(root, &["rev-parse", "--short", head])?.trim().to_string());
-    if playbook::has_origin(root) {
+    if push && playbook::has_origin(root) {
         report.pushed = Some(warning.is_none());
-        if opts.push {
-            // A task branch the agent pushed itself goes, while it still points at what landed.
-            git_remote(root, &["push", &format!("--force-with-lease=refs/heads/{branch}:{head}"), "origin", &format!(":refs/heads/{branch}")]).ok();
-        }
+        // A task branch the agent pushed itself goes, while it still points at what landed.
+        git_remote(root, &["push", &format!("--force-with-lease=refs/heads/{branch}:{head}"), "origin", &format!(":refs/heads/{branch}")]).ok();
+    } else if opts.push && playbook::has_origin(root) {
+        report.destination = Some(crate::publication::destination(&report.base, true, false));
     }
     report.warnings.extend(warning);
     clean_up_landed(db, root, pb, key, opts, actor, worktree, branch, temporary, report)
@@ -2579,6 +2616,69 @@ when_changed = ["billing"]
         crate::RepoConfig { name: name.into(), root: root.to_string_lossy().into_owned(), integration_branch: "main".into(), project: Some("NIT".into()) }
     }
 
+    /// A local-only project (NIT-806) submits, lands, and lands by itself after an
+    /// approval with every ref on origin as it was, also with origin out of reach. Work handed
+    /// in to stay here stays here once the project pushes again, until a land is asked to push.
+    #[test]
+    fn a_local_only_project_lands_without_touching_origin() {
+        let mut f = pushed_fixture();
+        let config = crate::Config::default();
+        let dir = f.repo.to_string_lossy().into_owned();
+        let remote = f.remote.clone();
+        let refs = || sh(&remote, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        set_mode(&f, "auto");
+        sh(&f.repo, &["push", "-q", "origin", "main"]);
+        let before = refs();
+        let submit_as_usual = |f: &mut Fixture, wt: &Path| {
+            let wt = wt.to_string_lossy().into_owned();
+            let opts = SubmitOptions { dir: &wt, issue_key: None, skip_review: false, local_only: false, batch: false, solution: None, solution_commit: None, solution_patch_id: None };
+            submit(&mut f.db, &config, &opts, &f.actor).unwrap()
+        };
+        crate::publication::set_for_test(&mut f.db, "NIT", true);
+
+        // Submit, with the automatic land in it.
+        let (a, wt) = f.committed("Sidebar polish", "sidebar.txt", "x");
+        let out = submit_as_usual(&mut f, &wt);
+        assert!(!out.pushed && out.pr_url.is_none(), "{out:?}");
+        assert_eq!(state(&f, &a), "Done");
+        // A waiting land and a manual one.
+        let (b, _) = f.reviewed("Header", "header.txt", "x");
+        let job = crate::land_job::enqueue(&f.db, &b, std::slice::from_ref(&a), &dir, false, &f.actor).unwrap();
+        assert!(job.local_only);
+        assert!(crate::land_job::land_now(&mut f.db, &config, job.id).unwrap().result.is_some());
+        assert_eq!(state(&f, &b), "Done");
+        let (c, _) = f.reviewed("Footer", "footer.txt", "x");
+        let landed = f.land(&c);
+        assert!(landed.landed && landed.pushed.is_none(), "{landed:?}");
+        assert!(landed.destination.as_deref().unwrap().contains("nothing is pushed"));
+        // One the person approves waits; Nitely lands it after the project pushes again, but it was
+        // handed in to stay here.
+        let (d, wt) = f.committed("Billing fix", "billing.txt", "x");
+        submit_as_usual(&mut f, &wt);
+        assert_eq!(state(&f, &d), "Needs You");
+        approve(&mut f.db, &d);
+        crate::publication::set_for_test(&mut f.db, "NIT", false);
+        assert!(land_on_approval(&mut f.db, &config, &d, &dir).unwrap().unwrap().landed);
+        assert_eq!(refs(), before, "origin has what it had");
+
+        // Offline, a local-only land needs nothing of origin.
+        crate::publication::set_for_test(&mut f.db, "NIT", true);
+        let away = f.base.join("away.git");
+        std::fs::rename(&f.remote, &away).unwrap();
+        let (e, wt) = f.committed("Offline", "offline.txt", "x");
+        submit_as_usual(&mut f, &wt);
+        assert_eq!(state(&f, &e), "Done");
+        std::fs::rename(&away, &f.remote).unwrap();
+        assert_eq!(refs(), before);
+
+        // Asked to push, the next land takes all of it to origin.
+        crate::publication::set_for_test(&mut f.db, "NIT", false);
+        let (g, _) = f.reviewed("Menu", "menu.txt", "x");
+        assert_eq!(f.land(&g).pushed, Some(true));
+        assert_eq!(sh(&f.remote, &["rev-parse", "main"]), sh(&f.repo, &["rev-parse", "main"]));
+        std::fs::remove_dir_all(&f.base).ok();
+    }
+
     #[test]
     fn an_automatic_land_that_stops_on_a_conflict_sends_the_issue_back() {
         let mut f = fixture();
@@ -2852,14 +2952,14 @@ when_changed = ["billing"]
         let dir = f.repo.to_string_lossy().into_owned();
         let (blocker, _) = f.submitted("Blocker", "blocker.txt", "x");
         let (a, _) = f.submitted("A", "a.txt", "x");
-        let job = crate::land_job::enqueue(&f.db, &a, std::slice::from_ref(&blocker), &dir, &f.actor).unwrap();
+        let job = crate::land_job::enqueue(&f.db, &a, std::slice::from_ref(&blocker), &dir, false, &f.actor).unwrap();
         assert!(f.land(&a).landed, "landed directly, its blocker still open");
         let ended = f.db.land_job(job.id).unwrap().unwrap();
         assert_eq!(ended.state, "replaced");
         assert!(ended.outcome().contains("landed directly instead"), "{}", ended.outcome());
 
         let (b, _) = f.submitted("B", "b.txt", "x");
-        let job = crate::land_job::enqueue(&f.db, &b, std::slice::from_ref(&blocker), &dir, &f.actor).unwrap();
+        let job = crate::land_job::enqueue(&f.db, &b, std::slice::from_ref(&blocker), &dir, false, &f.actor).unwrap();
         f.db.move_issue(&b, "Canceled", None, Some("not needed"), &f.actor).unwrap();
         match crate::land_job::wait_for_blockers(&f.db, job.id).unwrap() {
             crate::land_job::Ready::Over(j) => assert_eq!(j.state, "replaced", "{j:?}"),
@@ -2877,7 +2977,7 @@ when_changed = ["billing"]
         let (first, _) = f.reviewed("Header", "header.txt", "x");
         let (second, _) = f.reviewed("Footer", "footer.txt", "x");
         assert_eq!(crate::land_job::waits_for(&f.db, &second, std::slice::from_ref(&first)).unwrap(), [first.clone()]);
-        let job = crate::land_job::enqueue(&f.db, &second, std::slice::from_ref(&first), &dir, &f.actor).unwrap();
+        let job = crate::land_job::enqueue(&f.db, &second, std::slice::from_ref(&first), &dir, false, &f.actor).unwrap();
         // Its process: waits, then lands.
         let id = job.id;
         let waiter = {
@@ -2903,7 +3003,7 @@ when_changed = ["billing"]
         // Behind a change to the same file: the rebase conflicts, and it stops cleanly.
         let (third, _) = f.reviewed("Menu", "menu.txt", "a");
         let (fourth, _) = f.reviewed("Menu too", "menu.txt", "b");
-        let job = crate::land_job::enqueue(&f.db, &fourth, std::slice::from_ref(&third), &dir, &f.actor).unwrap();
+        let job = crate::land_job::enqueue(&f.db, &fourth, std::slice::from_ref(&third), &dir, false, &f.actor).unwrap();
         assert!(f.land(&third).landed);
         let mut db = Db::open(&path).unwrap();
         assert!(matches!(crate::land_job::wait_for_blockers(&db, job.id).unwrap(), crate::land_job::Ready::Go(_)));
@@ -2915,7 +3015,7 @@ when_changed = ["billing"]
         // What it waits for is closed without landing: the wait ends, and says why.
         let (fifth, _) = f.reviewed("Fifth", "fifth.txt", "x");
         let (sixth, _) = f.reviewed("Sixth", "sixth.txt", "x");
-        let job = crate::land_job::enqueue(&f.db, &sixth, std::slice::from_ref(&fifth), &dir, &f.actor).unwrap();
+        let job = crate::land_job::enqueue(&f.db, &sixth, std::slice::from_ref(&fifth), &dir, false, &f.actor).unwrap();
         f.db.move_issue(&fifth, "Canceled", None, Some("not needed"), &f.actor).unwrap();
         match crate::land_job::wait_for_blockers(&db, job.id).unwrap() {
             crate::land_job::Ready::Over(j) => assert!(j.state == "failed" && j.error.as_deref().unwrap_or("").contains("without landing"), "{j:?}"),

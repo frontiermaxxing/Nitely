@@ -303,7 +303,8 @@ enum Cmd {
     /// Land a submitted issue: rebase, check its review and approval, gate, fast-forward, push.
     Land {
         key: String,
-        /// Land locally without pushing.
+        /// Land locally without pushing. A project set to keep its changes on this computer always
+        /// does. With --after, the land that waits stays local too.
         #[arg(long)]
         no_push: bool,
         /// Keep the worktree and branch afterwards.
@@ -526,6 +527,9 @@ enum QuickCmd {
         /// The commit message; defaults to the issue's title and key.
         #[arg(long)]
         message: Option<String>,
+        /// Land locally without pushing.
+        #[arg(long)]
+        no_push: bool,
     },
     /// Review now, in one reviewer call, the quick changes of this repo that landed and wait for
     /// their review after landing (the app does it once five wait or the oldest waited 3 hours).
@@ -1823,13 +1827,16 @@ fn run(cmd: Cmd) -> Result<()> {
             println!("{project}: {escaped} of {reviewed} quick changes reviewed after landing had findings.");
             Ok(())
         }
-        Cmd::Quick { command: QuickCmd::Land { message } } => {
+        Cmd::Quick { command: QuickCmd::Land { message, no_push } } => {
             let config = Config::load()?;
             let mut db = Db::open_default()?;
             let cwd = cwd()?;
             nitely_core::install::check_current(&config, &cwd, env!("NITELY_COMMIT"))?;
-            let out = nitely_core::quick::land(&mut db, &config, &cwd, message.as_deref(), &me)?;
+            let out = nitely_core::quick::land(&mut db, &config, &cwd, message.as_deref(), no_push, &me)?;
             println!("{}: {}", out.issue, out.reason);
+            if let Some(to) = &out.destination {
+                println!("It landed on {to}.");
+            }
             println!("{}", out.next);
             if !out.landed {
                 exit(1);
@@ -1903,6 +1910,9 @@ fn run(cmd: Cmd) -> Result<()> {
             let solution = nitely_core::submit::SolutionSummary::from_fields(solution_title.as_deref(), solution_summary.as_deref())?;
             let opts = nitely_core::submit::SubmitOptions { dir: &cwd, issue_key: issue.as_deref(), skip_review: no_review, local_only: local, batch: false, solution: solution.as_ref(), solution_commit: None, solution_patch_id: None };
             nitely_core::submit_job::brief_before(&db, &opts, reviewer_note.as_deref(), &me)?;
+            if let Some(to) = nitely_core::publication::submit_destination(&db, &opts) {
+                eprintln!("lands into {to}");
+            }
             if !wait {
                 let runner = nitely_core::submit_job::DetachedProcess { nitely: std::env::current_exe()? };
                 let job = nitely_core::submit_job::submit_async(&mut db, &config, &opts, &me, &runner)?;
@@ -2015,10 +2025,11 @@ fn run(cmd: Cmd) -> Result<()> {
             let issue = db.issue(&key)?.ok_or_else(|| anyhow::anyhow!("no issue {key}"))?;
             let root = playbook::repo_for_issue(&config, issue.project.as_deref(), &cwd)?;
             nitely_core::install::check_current(&config, &root.to_string_lossy(), env!("NITELY_COMMIT"))?;
+            eprintln!("lands into {}", nitely_core::publication::destination_of(&db, &root, &issue.key, no_push)?);
             // Waiting for other issues first: a job of its own waits, then lands (NIT-456).
-            let after = if now || no_push || keep { vec![] } else { nitely_core::land_job::waits_for(&db, &issue.key, &after)? };
+            let after = if now || keep || (no_push && after.is_empty()) { vec![] } else { nitely_core::land_job::waits_for(&db, &issue.key, &after)? };
             if !after.is_empty() {
-                let job = nitely_core::land_job::enqueue(&db, &issue.key, &after, &cwd, &me)?;
+                let job = nitely_core::land_job::enqueue(&db, &issue.key, &after, &cwd, no_push, &me)?;
                 let log = paths::data_dir().join("jobs").join(format!("land-{}.log", job.id));
                 let pid = nitely_core::submit_job::spawn_nitely(&std::env::current_exe()?, &["land-job".into(), job.id.to_string()], &root, &log)?;
                 nitely_core::land_job::set_pid(&db, job.id, pid)?;

@@ -387,6 +387,9 @@ run completes, each command's result is its job's (time, page, the end of a fail
 CI request is a `lane_run` row with executor `ci` at that tree, its output the run's address and
 how long it queued and ran, and the ref is deleted.
 
+A project that keeps its changes on this computer (docs/local-only.md) sends no ref and no suite:
+the commands run in its lanes here.
+
 The approved playbook's `ci_commands` are the opt-in (NIT-515): the ref goes to the repo's own
 origin, which submit pushes to anyway. Any request whose command is one of them goes to CI,
 whatever its kind: a submit's gate, a land's or a queue batch's, the backstop, or a `run` of

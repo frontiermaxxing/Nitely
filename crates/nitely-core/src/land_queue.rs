@@ -284,7 +284,7 @@ fn land_waiting(db: &mut Db, root: &Path, key: &str, opts: &LandOptions, actor: 
                 eprintln!("the after-land step `{}` failed; the land stands", r.command);
             }
             // Main moved: it flows into each open goal branch (goal_branch.rs).
-            for said in crate::goal_branch::flow_main_in(db, root, actor) {
+            for said in crate::goal_branch::flow_main_in(db, root, opts.push, actor) {
                 db.log_event(actor, Some(key), None, "goal_branch", &said)?;
             }
             continue;
@@ -391,6 +391,9 @@ pub fn run_queue(db: &mut Db, root: &Path) -> Result<()> {
         }
         batch.truncate(land_rules::batch_len(&seen, &pb.mode_authority));
         if batch.is_empty() { continue; }
+        // A stack goes to one place: what was queued to stay here never rides with what is pushed.
+        let together = batch.iter().take_while(|e| e.push == batch[0].push).count();
+        batch.truncate(together);
         let ids: Vec<i64> = batch.iter().map(|e| e.id).collect();
         if let Err(e) = run_batch(db, root, &pb, batch) {
             // An error of the run itself (not of one change): its changes are told, not retried
@@ -777,9 +780,16 @@ fn land_prefix(db: &mut Db, root: &Path, pb: &Playbook, run: i64, stack: &Path, 
         }
         AfterGate::Authorize => {}
     }
-    // Every change in a queue pushes (one that does not lands alone), so the stack pushes when
-    // the repo has a remote.
-    let push = playbook::has_origin(root) && stacked.iter().all(|s| s.entry.push);
+    // One change of the stack that must stay here keeps the whole stack here. Read again right
+    // before the push: the project may have been made local-only while this ran (NIT-806).
+    let origin = playbook::has_origin(root);
+    let may_push = |db: &Db| origin && stacked.iter().all(|s| s.entry.push && crate::publication::may_push(db, root, &s.entry.issue));
+    let push = may_push(db);
+    if origin && !push {
+        for s in &stacked {
+            db.log_event(&s.entry.actor(), Some(&s.entry.issue), None, "status", &format!("Lands into {}", crate::publication::destination(&base, true, false)))?;
+        }
+    }
     let mut warnings = Vec::new();
     if push {
         // Each pull request shows the commits that land, not the ones from before the stacking.
@@ -826,6 +836,7 @@ fn land_prefix(db: &mut Db, root: &Path, pb: &Playbook, run: i64, stack: &Path, 
     land::fast_forward_main(root, &tip).with_context(|| land::refused_fast_forward(root))?;
     let unrecorded = land::record_landed_tip(root, &tip);
     let head = git(root, &["rev-parse", "--short", "HEAD"])?.trim().to_string();
+    let push = push && may_push(db);
     let pushed = push.then(|| git_remote(root, &["push", "origin", &base]));
     // The after steps once for the whole stack, still under the lock.
     let mut after = Landed { base: base.clone(), landed_from: Some(before.to_string()), warnings: unrecorded.into_iter().collect(), ..Default::default() };
@@ -846,6 +857,7 @@ fn land_prefix(db: &mut Db, root: &Path, pb: &Playbook, run: i64, stack: &Path, 
             branch: s.branch.clone(),
             base: base.clone(),
             landed: true,
+            destination: Some(crate::publication::destination(&base, origin, push)),
             head: Some(head.clone()),
             commits: git(root, &["log", "--oneline", &format!("{}..{}", s.from, s.tip)])?.lines().map(str::to_string).collect(),
             approval: Some(s.approval.clone()),
@@ -1471,6 +1483,39 @@ reason = "billing"
         assert!(land::land(&mut f.db, &crate::Config::default(), &opts, &f.actor).unwrap().landed);
         assert_eq!(f.entry(&d).state, "queued");
         assert!(!sh(&f.repo, &["ls-remote", "origin", "main"]).contains(&sh(&f.repo, &["rev-parse", "HEAD"])), "C stayed local");
+        std::fs::remove_dir_all(&f.base).ok();
+    }
+
+    /// Queued to push, then the project is made local-only: the stack lands here and origin keeps
+    /// what it had. What queued while it was stays local after it pushes again, and never rides in
+    /// one stack with what is pushed (NIT-806).
+    #[test]
+    fn a_queue_follows_the_local_only_setting_as_it_is_when_it_runs() {
+        let mut f = fixture();
+        let remote = f.base.join("remote.git");
+        crate::test_repo::add_remote(&f.repo, &remote);
+        let refs = || sh(&remote, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let before = refs();
+        let (a, _) = f.reviewed("A", &[("a.txt", "a")]);
+        let (b, _) = f.reviewed("B", &[("b.txt", "b")]);
+        for k in [&a, &b] {
+            enqueue(&f.db, &f.repo, k, &f.opts(), &f.actor).unwrap();
+        }
+        crate::publication::set_for_test(&mut f.db, "NIT", true);
+        f.queue_and_run(&[]);
+        assert_eq!((f.entry(&a).state, f.entry(&b).state), ("landed".into(), "landed".into()), "{} {}", f.error(&a), f.error(&b));
+        assert_eq!(f.runs().len(), 1, "batched as before");
+        assert_eq!(refs(), before);
+
+        let (c, _) = f.reviewed("C", &[("c.txt", "c")]);
+        let (d, _) = f.reviewed("D", &[("d.txt", "d")]);
+        enqueue(&f.db, &f.repo, &c, &LandOptions { push: false, ..f.opts() }, &f.actor).unwrap();
+        crate::publication::set_for_test(&mut f.db, "NIT", false);
+        enqueue(&f.db, &f.repo, &d, &f.opts(), &f.actor).unwrap();
+        f.queue_and_run(&[]);
+        assert!(f.on_main("c.txt") && f.on_main("d.txt"), "{} {}", f.error(&c), f.error(&d));
+        let pushed = |k: &str| f.entry(k).result.unwrap()["pushed"].clone();
+        assert_eq!((pushed(&c), pushed(&d)), (serde_json::Value::Null, serde_json::Value::Bool(true)));
         std::fs::remove_dir_all(&f.base).ok();
     }
 
