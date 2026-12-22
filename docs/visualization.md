@@ -250,12 +250,15 @@ the same list (`useDecisionDetails` runs in the app). When nothing waits, the pa
 what the agents are doing instead. The footer lists the decision keys (see Keys).
 
 **Notifications.** A decision that starts waiting is told once outside the window as well
-(`src/notify.ts` decides, `useNotifications` in `src/Notifications.tsx` batches,
+(`src/notify.ts` decides, `src/notifier.ts` batches and sends for `useNotifications`,
 `src-tauri/src/notify.rs` shows a Windows toast). They are the Inbox's own decisions, so the two
 never disagree. Several within four seconds come as one ("3 decisions waiting"); one alone says
 which issue and what it needs ("NIT-42 asks: keep the old flag?"). A click opens the Inbox on that
-decision, or on the list for a batch. What was told is remembered across restarts (approvals and the
-person's own work by issue, the rest by decision), the first run takes what already waits as told,
+decision, or on the list for a batch. Where each one stands (queued, delivered, read, skipped or
+failed) is stored across restarts, without its words (approvals and the person's own work by issue,
+the rest by decision). One stays queued until the OS takes it: an app that stops first tells it on
+the next start if it still waits, and a refused one is tried five times over about twenty minutes,
+then left to the Inbox and its count. The first run takes what already waits as told,
 and nothing is told while the Inbox has the window's focus, in quiet hours, or for a kind turned off
 in Settings, Notifications (the Inbox's head links there). The taskbar button carries the count of waiting decisions
 (an overlay on Windows). In the browser preview, `src/dev/FakeToasts.tsx` shows them in the corner,

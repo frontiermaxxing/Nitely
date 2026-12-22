@@ -1,17 +1,19 @@
-// Notifications for decisions that wait on the person (the rules are in src/notify.ts): batched,
-// never twice, not in quiet hours or while the Inbox is in view, and the count on the taskbar.
-// What was already told and the settings live in this machine's app storage.
+// Notifications for decisions that wait on the person (the rules are in src/notify.ts, the sending
+// in src/notifier.ts): batched, tried again when the OS refuses one, not in quiet hours or while the
+// Inbox is in view, and the count on the taskbar. Where each delivery stands and the settings live
+// in this machine's app storage.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "./backend";
 import type { Decision } from "./decisions";
-import { DEFAULT_SETTINGS, NOTIFY_KINDS, freshDecisions, inQuiet, inView, messageOf, type Fresh, type NotifySettings, type Seen } from "./notify";
+import { Notifier } from "./notifier";
+import { DEFAULT_SETTINGS, NOTIFY_KINDS, parseLedger, type NotifySettings } from "./notify";
 import type { IssueDetail } from "./types";
 import { SettingsRow, Switch, TextField } from "./ui";
 
-/** Decisions that arrive within this long of each other become one notification. */
-const BATCH_MS = 4000;
 const SETTINGS_KEY = "nitely.notify.settings";
+const LEDGER_KEY = "nitely.notify.ledger";
+/** What versions before the ledger stored; read once, then removed. */
 const SEEN_KEY = "nitely.notify.seen";
 const SETTINGS_EVENT = "nitely:notify-settings";
 
@@ -24,11 +26,13 @@ function read<T>(key: string): T | null {
   }
 }
 
-function write(key: string, value: unknown) {
+function write(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     // Storage can be off (a private window); notifications then start fresh each run.
+    return false;
   }
 }
 
@@ -53,44 +57,37 @@ export function useNotifySettings(): [NotifySettings, (s: NotifySettings) => voi
   return [settings, save];
 }
 
+const newNotifier = () =>
+  new Notifier({
+    load: () => parseLedger(read(LEDGER_KEY), read(SEEN_KEY)),
+    save: (ledger) => {
+      if (write(LEDGER_KEY, ledger)) localStorage.removeItem(SEEN_KEY);
+    },
+    send: (message) => invoke("notify", message),
+    now: () => Date.now() / 1000,
+    after: (ms, fn) => {
+      const id = window.setTimeout(fn, ms);
+      return () => clearTimeout(id);
+    },
+  });
+
 /**
  * Notifies about new decisions and keeps the taskbar count. `decisions` is null until the board
  * has loaded; `inboxInView` is true while the window has focus on the Inbox, which lists them all.
  */
 export function useNotifications(decisions: Decision[] | null, details: Map<string, IssueDetail>, now: number, inboxInView: boolean, inboxProject: string | null = null) {
   const [settings] = useNotifySettings();
-  const pending = useRef<Fresh[]>([]);
-  const timer = useRef<number | null>(null);
-  const latest = useRef({ decisions, inboxInView, inboxProject });
-  latest.current = { decisions, inboxInView, inboxProject };
+  const [notifier] = useState(newNotifier);
+  // Every render, so a notification that goes out later says what is true then.
+  useEffect(() => notifier.look(decisions && { decisions, details, settings, inboxInView, inboxProject }));
 
   const ids = decisions?.map((d) => d.id).join(" ") ?? null;
   const detailIds = [...details.keys()].join(" ");
   // At least once a minute, so a decision that keeps waiting stays seen and is never told again.
   const minute = Math.floor(now / 60);
-  useEffect(() => {
-    if (!decisions) return;
-    const now = Math.floor(Date.now() / 1000);
-    const { fresh, seen } = freshDecisions(decisions, details, read<Seen>(SEEN_KEY), settings, now, { inboxInView, inboxProject });
-    write(SEEN_KEY, seen);
-    if (fresh.length === 0) return;
-    pending.current.push(...fresh);
-    if (timer.current !== null) return;
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
-      // Only what still waits and is still wanted, and nothing if the person has the Inbox in front
-      // of them by now or quiet hours began.
-      const still = new Set(latest.current.decisions?.map((d) => d.id));
-      const wanted = loadSettings();
-      // Nor what the Inbox in front of them lists now (with a project filter, only that project's).
-      const batch = pending.current.filter((f) => still.has(f.decision.id) && wanted.kinds[f.kind] && !inView(f.decision, latest.current));
-      pending.current = [];
-      if (batch.length === 0 || inQuiet(wanted, new Date())) return;
-      invoke("notify", messageOf(batch)).catch(() => {});
-    }, BATCH_MS);
-    // Runs when the list, its details or the settings change, not on every render.
-  }, [ids, detailIds, settings, inboxInView, inboxProject, minute]);
-  useEffect(() => () => void (timer.current !== null && clearTimeout(timer.current)), []);
+  // Runs when the list, its details or the settings change, not on every render.
+  useEffect(() => notifier.step(), [ids, detailIds, settings, inboxInView, inboxProject, minute]);
+  useEffect(() => () => notifier.stop(), []);
 
   const count = decisions?.length ?? 0;
   useEffect(() => {
