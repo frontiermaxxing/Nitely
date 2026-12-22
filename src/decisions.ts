@@ -367,11 +367,6 @@ export function shownDecisions(live: Decision[], resolved: Map<string, Resolved>
   return out.sort(byUrgency);
 }
 
-/** A question's first line with words in it: what a list row shows of it. */
-export function firstLine(question: string): string {
-  return question.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0) ?? "";
-}
-
 /**
  * For questions that share an issue, each one's place among them (oldest first) and how many
  * there are, so rows that would otherwise read alike say "question 2 of 3". A question alone on its

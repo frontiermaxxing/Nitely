@@ -1,6 +1,8 @@
 import { ApprovalSolution } from "../ApprovalSolution";
 import { approvalSolution, automatedReviewEvidence } from "../approvalEvidence";
-import type { ApprovalGate, SolutionSummary } from "../types";
+import type { ApprovalGate, AskBrief, SolutionSummary } from "../types";
+import { HAND_BACK, answerOf, askView, bringBack, isLater, laterLast, putOff, sendLabel, storeLater, storedLater, toggled } from "../askView";
+import "../ask-decision.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { signedGet, signedPost, unreachable } from "./api";
 import { keyProject, phoneProjects, shownIndex, type Shown } from "./select";
@@ -30,7 +32,7 @@ export interface PhoneDecision {
   id: string;
   since: number;
   issue: PhoneIssue | null;
-  ask?: { id: number; question: string; options: string[]; asked_by: string; finding?: { priority: number; text: string } | null };
+  ask?: { id: number; question: string; options: string[]; asked_by: string; finding?: { priority: number; text: string } | null; brief?: AskBrief | null };
   patch_id?: string;
   commit_sha?: string;
   solution?: SolutionSummary | null;
@@ -90,7 +92,9 @@ export function Inbox(props: { device: Device; onGone: (why: string) => void }) 
 
   // The project filter (NIT-236): kept on the phone, and back to all once its project has nothing left.
   const [wanted, setWanted] = useState<string | null>(storedProject);
-  const all = data?.decisions ?? [];
+  // What was put off for later goes last; it still waits, and still counts.
+  const [later, setLater] = useState(() => storedLater(nowSecs()));
+  const all = laterLast(data?.decisions ?? [], later, nowSecs());
   const { counts, project } = phoneProjects(all.map((d) => d.issue?.key), wanted);
   const pickProject = (p: string | null) => {
     setWanted(p);
@@ -112,6 +116,15 @@ export function Inbox(props: { device: Device; onGone: (why: string) => void }) 
   const move = (by: number) => {
     const next = Math.max(0, Math.min(list.length - 1, index + by));
     setShown({ id: list[next]?.id ?? null, index: next });
+  };
+
+  const onLater = () => {
+    const off = !isLater(later, current.id, nowSecs());
+    const next = off ? putOff(later, current.id, nowSecs()) : bringBack(later, current.id);
+    setLater(next);
+    storeLater(next);
+    // On to the one after it, unless only it is left.
+    if (off) setShown({ id: (list[index + 1] ?? list.find((d) => d.id !== current.id) ?? current).id, index });
   };
 
   // A clearly sideways swipe moves between decisions; a scroll, or a gesture in a text field, does not.
@@ -185,13 +198,24 @@ export function Inbox(props: { device: Device; onGone: (why: string) => void }) 
               ›
             </button>
           </div>
-          <Decision key={current.id} decision={current} device={device} onDecided={decided} onError={setError} />
+          <Decision key={current.id} decision={current} device={device} onDecided={decided} onError={setError} later={isLater(later, current.id, nowSecs())} onLater={onLater} />
         </>
       )}
       {data && <LastDay device={device} open={list.length === 0} version={loads} />}
     </section>
   );
 }
+
+/** The PC's own answer to a call, told apart from not reaching it. */
+class Refused extends Error {}
+
+/** What a question asks for, over it: a permission or a task never passes for a plain question. */
+const PHONE_KIND: Record<"choice" | "permission" | "task" | "none", (agent: string) => string> = {
+  choice: (a) => `${a} needs your choice`,
+  permission: (a) => `${a} asks for your permission`,
+  task: () => "Only you can do this",
+  none: (a) => `${a} asks`,
+};
 
 /** Where the phone keeps the project its Inbox is filtered to. Storage can be missing or refuse. */
 const PROJECT_KEY = "nitely.phone.project";
@@ -225,7 +249,7 @@ function IssueHead(props: { issue: PhoneIssue; title?: string }) {
   );
 }
 
-function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (what: string) => void; onError: (e: string | null) => void }) {
+function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (what: string) => void; onError: (e: string | null) => void; later: boolean; onLater: () => void }) {
   const { decision: d, device } = props;
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState<"answer" | "sendback" | "accept" | "decline" | null>(null);
@@ -244,10 +268,19 @@ function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (
     setBusy(false);
   };
 
-  const answer = (value: string) => {
-    const time = nowSecs();
-    const ask = d.ask!;
-    send("/phone/api/answer", { ask: ask.id, answer: value, time, signature: sign(device.secret, answerMessage(ask.id, value, time)) }, `Answered: ${value}`);
+  const answer = async (value: string) => {
+    setBusy(true);
+    props.onError(null);
+    try {
+      const id = d.ask!.id;
+      const time = nowSecs();
+      const r = await signedPost<{ ok: boolean }>(device, "/phone/api/answer", { ask: id, answer: value, time, signature: sign(device.secret, answerMessage(id, value, time)) });
+      if (r.status !== 200) throw new Refused(r.body.error ?? `The PC answered ${r.status}.`);
+      props.onDecided(`Answered: ${value}`);
+    } catch (e) {
+      props.onError(e instanceof Refused ? e.message : unreachable(e));
+    }
+    setBusy(false);
   };
   const approve = () => {
     const key = d.issue!.key;
@@ -257,6 +290,9 @@ function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (
   // A review finding the agent asks the person to accept as it is (NIT-191); the reason goes on
   // one line, as the PC keeps it, so what the phone signs is what is checked later.
   const finding = d.kind === "ask" ? (d.ask!.finding ?? null) : null;
+  const view = d.kind === "ask" && !finding ? askView(d.ask!) : null;
+  const [picked, setPicked] = useState<string[]>(view?.picked ?? []);
+  const reply = view && answerOf(view, picked, text);
   const oneLine = (s: string) => s.trim().split(/\s+/).join(" ");
   const accept = () => {
     const key = d.issue!.key;
@@ -278,8 +314,13 @@ function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (
 
   return (
     <article className="ph-decision">
-      <div className={`ph-kind ph-kind-${d.kind}`}>{finding ? "Accept this review finding?" : d.kind === "ask" ? `${who(d.ask!.asked_by)} asks` : "Approve this change?"}</div>
-      {d.issue && <IssueHead issue={d.issue} title={d.kind === "approve" ? approvalSolution(d).title : undefined} />}
+      <div className={`ph-kind ph-kind-${d.kind}`}>{finding ? "Accept this review finding?" : view ? PHONE_KIND[view.kind ?? "none"](who(d.ask!.asked_by)) : "Approve this change?"}</div>
+      {view && d.issue && (
+        <p className="ph-about">
+          <span className="ph-key">{d.issue.key}</span> {d.issue.title}
+        </p>
+      )}
+      {!view && d.issue && <IssueHead issue={d.issue} title={d.kind === "approve" ? approvalSolution(d).title : undefined} />}
 
       {finding && (
         <div className="ph-why">
@@ -291,10 +332,60 @@ function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (
           <h2>Why {who(d.ask!.asked_by)} asks you to accept it as it is</h2>
         </div>
       )}
-      {d.kind === "ask" && (
+      {finding && (
         <p className="ph-question">
           <Rich text={d.ask!.question} />
         </p>
+      )}
+      {view && (
+        <>
+          <h1 className="ph-ask">
+            <Rich text={view.question} />
+          </h1>
+          {view.lead && (
+            <p>
+              <Rich text={view.lead} />
+            </p>
+          )}
+          {view.stake && (
+            <p>
+              <strong>{view.kind === "permission" ? "A yes covers:" : "At stake:"}</strong> {view.stake}
+            </p>
+          )}
+          {view.why && (
+            <p>
+              <strong>Why you:</strong> {view.why}
+            </p>
+          )}
+
+          {view.multiple && <p className="ph-quiet">Pick any that apply.</p>}
+          <div className="ask-choices" role="group" aria-label="Answers">
+            {view.choices.map((c) => (
+              <button key={c.value} className={`ask-choice${view.multiple ? " many" : ""}`} aria-pressed={picked.includes(c.value)} disabled={busy} onClick={() => setPicked(toggled(view, picked, c.value))}>
+                <span className="ask-choice-mark" aria-hidden="true" />
+                <span className="ask-choice-text">
+                  <span>
+                    {plain(c.label)} {c.recommended && <span className="ask-recommended">Recommended</span>}
+                  </span>
+                  {c.effect && <span className="ask-effect">{c.effect}</span>}
+                </span>
+              </button>
+            ))}
+          </div>
+          {view.recommendation && (
+            <p>
+              <strong>The agent’s reasoning:</strong> <Rich text={view.recommendation} />
+            </p>
+          )}
+          {view.details.map((more) => (
+            <details key={more.title} className="ask-more">
+              <summary>{more.title}</summary>
+              <p className="ph-more">
+                <Rich text={more.text} />
+              </p>
+            </details>
+          ))}
+        </>
       )}
       {finding && <p className="ph-quiet">Accepting signs your decision: it no longer blocks the land, and the next review is told. Sent back, it stays a defect to fix.</p>}
       {d.kind === "approve" && (
@@ -339,15 +430,15 @@ function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (
         {writing ? (
           <>
             <label className="ph-field">
-              <span>{writing === "answer" ? "Your answer" : writing === "accept" ? "Why you accept it, in one line" : writing === "decline" ? "Why not, in one line" : "What should change"}</span>
+              <span>{writing === "answer" ? (picked.length ? "Your note" : "Your answer") : writing === "accept" ? "Why you accept it, in one line" : writing === "decline" ? "Why not, in one line" : "What should change"}</span>
               <textarea rows={writing === "accept" || writing === "decline" ? 2 : 4} value={text} autoFocus onChange={(e) => setText(e.target.value)} />
             </label>
             <button
               className="ph-btn ph-primary"
-              disabled={busy || !text.trim()}
-              onClick={() => (writing === "answer" ? answer(text.trim()) : writing === "accept" ? accept() : writing === "decline" ? decline() : sendBack())}
+              disabled={busy || (writing === "answer" ? !reply : !text.trim())}
+              onClick={() => (writing === "answer" ? reply && answer(reply) : writing === "accept" ? accept() : writing === "decline" ? decline() : sendBack())}
             >
-              {writing === "answer" ? "Send answer" : writing === "accept" ? "Accept" : "Send back"}
+              {writing === "answer" && view ? sendLabel(view, picked, text) : writing === "accept" ? "Accept" : "Send back"}
             </button>
             <button className="ph-btn" disabled={busy} onClick={() => (setWriting(null), setText(""))}>
               Cancel
@@ -362,15 +453,18 @@ function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (
               Send back
             </button>
           </>
-        ) : d.kind === "ask" ? (
+        ) : view ? (
           <>
-            {d.ask!.options.map((o) => (
-              <button key={o} className="ph-btn ph-option" disabled={busy} onClick={() => answer(o)}>
-                {plain(o)}
+            {view.choices.length > 0 && (
+              <button className="ph-btn ph-primary ph-send" disabled={busy || !reply} onClick={() => reply && answer(reply)}>
+                {plain(sendLabel(view, picked, text))}
               </button>
-            ))}
-            <button className="ph-btn" disabled={busy} onClick={() => setWriting("answer")}>
-              {d.ask!.options.length ? "Another answer" : "Answer"}
+            )}
+            <button className={`ph-btn${view.choices.length ? "" : " ph-primary"}`} disabled={busy} onClick={() => setWriting("answer")}>
+              {picked.length ? "Add a note" : view.choices.length ? "Answer in words" : "Answer"}
+            </button>
+            <button className="ph-btn" disabled={busy} onClick={() => (setPicked([]), setText(HAND_BACK), setWriting("answer"))}>
+              Not mine to decide
             </button>
           </>
         ) : (
@@ -382,6 +476,11 @@ function Decision(props: { decision: PhoneDecision; device: Device; onDecided: (
               Send back
             </button>
           </>
+        )}
+        {!writing && (
+          <button className="ph-later" disabled={busy} onClick={props.onLater}>
+            {props.later ? "Bring back among the others" : "Later"}
+          </button>
         )}
       </div>
     </article>

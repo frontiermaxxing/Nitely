@@ -217,7 +217,7 @@ needs you, and the action in place. The first decision is open until you pick an
 
 | Kind         | When                                                  | Headline                  | Action in place |
 | ------------ | ----------------------------------------------------- | ------------------------- | --------------- |
-| Question     | an open `ask`                                         | the question              | its options, or an answer in words |
+| Question     | an open `ask`                                         | the question, in one line | pick one option (or several), add words, then the one button that sends |
 | Approval     | an issue in Needs You                                 | why it needs a person (the review's reasons) | Approve, Send back to Todo, Open the worktree |
 | Playbook change | an issue carrying a pending `propose_playbook_change` | who proposes it and for which repo, their reasons, and the diff against the playbook as it is now | Apply change, Reject… with a reason |
 | Goal plan | an issue carrying a pending `propose_goal` | who drafted it from which sentence; the goal's title, outcome and date as fields, and its issues as a checklist with their blockers | Approve and file N (after edits and leaving items out), Reject… with a reason |
@@ -236,6 +236,29 @@ is mono on the sunken surface, removed lines washed in `--fail-wash` and added o
 Within a kind, decisions are ordered by urgency (the issue's `urgency`, so a blocker of urgent
 work rises), then by how long they have waited. The header says how many there are and the
 oldest.
+
+**A question is a short decision** (NIT-803; `src/askView.ts` decides what shows, `src/AskDecision.tsx`
+draws it, and the phone shows the same view). In order: the question, what is at stake and why it
+needs you, the options with what each leads to and a mark on the recommended one, the agent's
+reasoning, a line for your own words, and one button that says what it sends ("Answer: EUR",
+"Confirm: Publish it"). Long evidence is folded under it.
+
+- An agent gives those parts with `ask` (`crates/nitely-core/src/ask_brief.rs` checks them): a
+  question is one line, a recommendation comes with its reason, and a permission says exactly what a
+  yes covers and has an option to refuse. A choice, a permission and a task only you can do are named
+  as such and listed in groups of their own.
+- A choice starts on its recommendation, so taking it is one click. A permission never starts picked,
+  and no single key or click answers anything: the first picks, the button sends.
+- A question asked in words only is rearranged, never added to: what it asks comes first, a little of
+  its explanation follows, and its full text is folded under it. One that asks for leave to act ("May
+  I…") keeps all its sentences in view. An option is marked recommended only when the question's words
+  name exactly that one; otherwise the agent's sentence shows as it wrote it.
+- The same words asked again on the same issue are one decision, and the answer goes to each. Any
+  difference keeps them apart, and permissions are never folded together.
+- **Later** (any decision) puts it at the end of the list for a day, on this device. It still waits
+  and still counts, and nothing is sent. **Not mine to decide** writes an answer that hands the
+  question back and says it approves nothing; you send it or change it first.
+- **‹ ›**, or the left and right arrow keys, go through the decisions one at a time.
 
 **Acting on a decision.** Approve, an answer or Send back to Todo resolves the decision at once: its
 actions give way to what happened ("Approved. Landing next.", "Sent back to Todo.", "Answered: ….
@@ -607,7 +630,8 @@ cards, so a setting looks the same wherever it lives.
   opens it (on an Inbox row, focus picks it and Enter opens its issue). They do nothing while you
   type in a field.
 - **On the decision open in the Inbox** (its row or its card focused): **a** approves, **t** sends
-  it back to Todo (an approval or a stopped land), **1–9** answers a question with that option,
+  it back to Todo (an approval or a stopped land), **1–9** picks an answer and moves to the button that sends it (**Enter**),
+  **← →** go to the decision before or after,
   **r** puts the cursor in the answer field. They do what the buttons do, so the decision resolves
   in place as it does on a click.
 - **In an open issue:** the sheet takes the focus when it opens and gives it back when it closes.

@@ -354,7 +354,8 @@ export function KeysSheet(props: { onClose: () => void }) {
       [
         ["a", "Approve"],
         ["t", "Send back to Todo"],
-        ["1–9", "Answer with that option"],
+        ["1–9", "Pick that answer; ↵ sends it"],
+        ["← →", "Previous or next decision"],
         ["r", "Answer in your own words"],
         ["p", "Next project's decisions (shift p: the one before)"],
       ],

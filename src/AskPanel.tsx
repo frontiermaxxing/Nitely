@@ -4,7 +4,9 @@ import type { Ask } from "./types";
 import { agentLabel, agentTitle, ago } from "./util";
 import { Loading } from "./ui";
 import { Markdown } from "./ui/Markdown";
-import { Answer, DecideFinding, drafts } from "./Inbox";
+import { DecideFinding, drafts } from "./Inbox";
+import { AskAnswer, dropDraft, AskDetails, AskWhat } from "./AskDecision";
+import { answeredWith, askView } from "./askView";
 import "./issue.css";
 
 export { askIdOf } from "./askToken";
@@ -29,7 +31,8 @@ export function AskPanel(props: { id: number; now: number; version: number; onCh
         if (request !== read.current || a.id !== props.id) return;
         setAsk(a);
         setError(null);
-        if (a.answer != null || a.closed) {
+        if (a.answer != null || (a.closed && !a.reconciliation)) {
+          dropDraft(a.id);
           drafts.delete(a.id);
           setFailure(null);
         }
@@ -41,7 +44,7 @@ export function AskPanel(props: { id: number; now: number; version: number; onCh
 
   async function reply(value: string, accept?: boolean) {
     const text = value.trim();
-    if (pending.current || !ask || ask.id !== props.id || ask.closed || ask.answer != null || !text) return;
+    if (pending.current || !ask || ask.id !== props.id || (ask.closed && !ask.reconciliation) || ask.answer != null || !text) return;
     if (!!ask.finding !== (accept !== undefined)) return;
     const id = ask.id;
     pending.current = true;
@@ -53,6 +56,7 @@ export function AskPanel(props: { id: number; now: number; version: number; onCh
       else if (accept) await invoke("accept_finding", { id, reason: text });
       else await invoke("decline_finding", { id, why: text });
       drafts.delete(id);
+      dropDraft(id);
       setAsk(null);
       props.onChanged();
     } catch (e) {
@@ -99,27 +103,17 @@ export function AskPanel(props: { id: number; now: number; version: number; onCh
               <p className="ask-meta muted small">
                 <span title={agentTitle(ask.asked_by)}>{agentLabel(ask.asked_by)}</span> asked {ago(props.now, ask.asked_at)}
               </p>
-              <div className="ask-question"><Markdown src={ask.question} onOpenIssue={props.onOpenIssue} /></div>
-              {(ask.answer != null || ask.closed) && ask.options.length > 0 && (
-                <ul className="ask-options" aria-label="Options">
-                  {ask.options.map((o) => (
-                    <li key={o} className={o === ask.answer ? "chosen" : undefined}>
-                      {o}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {ask.answer != null || ask.closed ? (
-                <AskOutcome ask={ask} now={props.now} />
-              ) : ask.finding ? (
+              <AskWords ask={ask} onOpenIssue={props.onOpenIssue} />
+              {(ask.answer != null || ask.closed) && <AskOutcome ask={ask} now={props.now} />}
+              {ask.answer == null && (!ask.closed || ask.reconciliation) && (ask.finding ? (
                 <>
                   <p><b>P{ask.finding.priority}</b> {ask.finding.text}</p>
                   <p className="muted small">Accepting signs this decision and removes this finding as a blocker. Send it back to request a fix.</p>
                   <DecideFinding askId={ask.id} busy={busy || !!error} onDecide={(accept, line) => void reply(line, accept)} />
                 </>
               ) : (
-                <Answer askId={ask.id} options={ask.options} busy={busy || !!error} onAnswer={(line) => void reply(line)} />
-              )}
+                <AskAnswer askId={ask.id} view={askView(ask)} busy={busy || !!error} onAnswer={(line) => void reply(line)} />
+              ))}
               {ask.issue_key && (
                 <p className="ask-issue">
                   About{" "}
@@ -136,13 +130,37 @@ export function AskPanel(props: { id: number; now: number; version: number; onCh
   );
 }
 
+/** The question as the Inbox showed it, with the options picked marked. A finding's is the agent's reasoning, shown whole. */
+function AskWords({ ask, onOpenIssue }: { ask: Ask; onOpenIssue: (key: string) => void }) {
+  if (ask.finding) return <div className="ask-question"><Markdown src={ask.question} onOpenIssue={onOpenIssue} /></div>;
+  const view = askView(ask);
+  const chosen = answeredWith(ask.options, ask.answer);
+  return (
+    <>
+      <AskWhat view={view} onOpenIssue={onOpenIssue} />
+      {(ask.answer != null || (ask.closed && !ask.reconciliation)) && ask.options.length > 0 && (
+        <ul className="ask-options" aria-label="Options">
+          {view.choices.map((c) => (
+            <li key={c.value} className={chosen.includes(c.value) ? "chosen" : undefined}>
+              {c.label}
+              {c.recommended && " (recommended)"}
+              {chosen.includes(c.value) && <span className="muted"> · your answer</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <AskDetails view={view} onOpenIssue={onOpenIssue} />
+    </>
+  );
+}
+
 /** Where the ask stands: answered (and who the answer reached), closed unanswered, or waiting. */
 function AskOutcome({ ask, now }: { ask: Ask; now: number }) {
   if (ask.answer != null) {
     return (
       <div className="ask-answer">
         <span className="muted small">You answered {ask.answered_at ? ago(now, ask.answered_at) : ""}</span>
-        <p>{ask.answer}</p>
+        <p className="ask-answer-words">{ask.answer}</p>
         <span className="muted small">
           {ask.delivered_to
             ? `It reached ${agentLabel(ask.delivered_to)}${ask.delivered_at ? ` ${ago(now, ask.delivered_at)}` : ""}.`

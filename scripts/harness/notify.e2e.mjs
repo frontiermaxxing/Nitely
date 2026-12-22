@@ -71,7 +71,8 @@ test("a decision is told once, a batch as one, the count follows, and nothing in
     const id = Number(one.decision.slice("ask-".length));
     const openAsk = (id) => app.page.invoke("plugin:event|emit", { event: "nitely://open-issue", payload: "ask:" + id });
     await openAsk(id);
-    await app.page.click({ css: ".ask-panel .dd-option" });
+    await app.page.click({ css: ".ask-panel .ask-choice" });
+    await app.page.click({ css: ".ask-panel .ask-send" });
     await countIs(4);
     assert.equal((await app.page.invoke("ask_detail", { id })).answer, "Yes");
     await app.page.click({ css: ".ask-panel .panel-head .ghost" });
@@ -105,9 +106,9 @@ test("a decision is told once, a batch as one, the count follows, and nothing in
     assert.equal(closed.body, "APP-1 asks: Asked while the app was closed?");
     const other = Number(closed.decision.slice("ask-".length));
     await openAsk(other);
-    await app.page.click({ css: ".ask-panel .dd-words input" });
+    await app.page.click({ css: ".ask-panel .dd-words textarea" });
     await app.page.type("Keep this version");
-    await app.page.click({ css: ".ask-panel .dd-words button" });
+    await app.page.click({ css: ".ask-panel .ask-send" });
     await countIs(8);
     assert.equal((await app.page.invoke("ask_detail", { id: other })).answer, "Keep this version");
     assert.equal((await app.page.invoke("ask_detail", { id })).answer, "Yes");

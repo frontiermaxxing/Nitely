@@ -3,8 +3,10 @@
 // This file decides what is new, what to say and where each one's delivery stands; src/notifier.ts
 // batches, sends and retries, and src-tauri/src/notify.rs shows it.
 
+import { askView } from "./askView.ts";
 import { projectOf, sessionOf, type Decision } from "./decisions.ts";
 import type { IssueDetail } from "./types";
+import { plain } from "./phone/plain.ts";
 import { VENDOR_LABEL, vendorOf } from "./ui/agents.ts";
 
 /** What a notification can be about; each can be turned off. */
@@ -99,7 +101,7 @@ export function lineOf(d: Decision, kind: NotifyKind): string {
   const key = d.issue?.key ?? d.ask?.issue_key ?? d.row?.branch ?? d.repo ?? "An agent";
   switch (kind) {
     case "ask":
-      return `${key} asks: ${d.ask?.question ?? "a question"}`;
+      return `${key} asks: ${d.ask ? plain(askView(d.ask).question) : "a question"}`;
     case "approval":
       return `${key} waits for your approval: ${d.issue?.title ?? ""}`.replace(/: $/, "");
     case "crew":

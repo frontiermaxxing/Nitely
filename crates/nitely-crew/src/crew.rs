@@ -2222,7 +2222,7 @@ impl CrewDb for Db {
     fn crew_retries(&self, project: &str, asked_by: &str) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT i.key, a.answered_at FROM issue i JOIN ask a ON a.issue_key = i.key
-             WHERE i.project = ?1 COLLATE NOCASE AND i.state = 'Needs You' AND a.asked_by = ?2 AND a.answer = ?3
+             WHERE i.project = ?1 COLLATE NOCASE AND i.state = 'Needs You' AND a.asked_by = ?2 AND (a.answer = ?3 OR a.answer LIKE ?3 || char(10) || '%')
                AND a.id = (SELECT MAX(id) FROM ask WHERE issue_key = i.key)",
         )?;
         let rows = stmt.query_map(rusqlite::params![project, asked_by, TRY_AGAIN], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
@@ -3764,8 +3764,8 @@ workers = 2
         let ask = f.db.open_asks().unwrap().into_iter().find(|a| a.issue_key.as_deref() == Some("NIT-1")).unwrap();
         assert!(ask.question.contains("tried NIT-1 2 times") && ask.options[0] == TRY_AGAIN, "{ask:?}");
 
-        // The person answers Try again: NIT-1 is back in Todo, its failures counted from now.
-        f.db.answer_ask(ask.id, TRY_AGAIN, &Actor::Human).unwrap();
+        // The person answers Try again, with a note: NIT-1 is back in Todo, its failures counted from now.
+        f.db.answer_ask(ask.id, &format!("{TRY_AGAIN}\nNote: use the staging key"), &Actor::Human).unwrap();
         fake.exits.borrow_mut().insert(1003, 0);
         f.db.move_issue("NIT-2", "In Review", None, None, &Actor::Agent(f.db.issue("NIT-2").unwrap().unwrap().claimed_by.unwrap())).unwrap();
         let tick = sup.tick(&mut f.db, false).unwrap();

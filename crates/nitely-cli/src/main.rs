@@ -201,6 +201,27 @@ enum Cmd {
         options: Vec<String>,
         #[arg(long)]
         issue: Option<String>,
+        /// What is asked for: choice (the default), permission or task.
+        #[arg(long, value_parser = ["choice", "permission", "task"])]
+        kind: Option<String>,
+        /// Why only the human can decide it, in one line; needed with the other details here.
+        #[arg(long)]
+        why_you: Option<String>,
+        /// What depends on it, in one line; for a permission, exactly what a yes covers.
+        #[arg(long)]
+        stake: Option<String>,
+        /// An --option you recommend, in the same words.
+        #[arg(long = "recommend", requires = "reason")]
+        recommend: Vec<String>,
+        /// Why you recommend it, in one line.
+        #[arg(long, requires = "recommend")]
+        reason: Option<String>,
+        /// Several options can be picked together.
+        #[arg(long)]
+        multiple: bool,
+        /// Background in Markdown, folded in the Inbox until opened.
+        #[arg(long)]
+        evidence: Option<String>,
         /// Wait for the answer and print it.
         #[arg(long)]
         wait: bool,
@@ -1822,12 +1843,19 @@ fn run(cmd: Cmd) -> Result<()> {
                 }
             }
         }
-        Cmd::Ask { question, options, issue, wait, finding } => {
+        Cmd::Ask { question, options, issue, kind, why_you, stake, recommend, reason, multiple, evidence, wait, finding } => {
             let mut db = Db::open_default()?;
             let ask = match (&finding, &issue) {
                 (Some(finding), Some(issue)) => db.request_acceptance(issue, finding, &question, Some(&cwd()?), &me)?,
                 _ => {
-                    let ask = db.create_ask(&question, &options, issue.as_deref(), Some(&cwd()?), &me)?;
+                    if let Some(r) = recommend.iter().find(|r| !options.contains(r)) {
+                        bail!("--recommend \"{r}\" is not one of the options");
+                    }
+                    let options: Vec<_> = options.iter().map(|o| serde_json::json!({ "label": o, "recommended": recommend.contains(o) })).collect();
+                    let new = nitely_core::ask_brief::NewAsk::read(&serde_json::json!({
+                        "question": question, "options": options, "kind": kind, "why_you": why_you, "stake": stake, "reason": reason, "multiple": multiple, "evidence": evidence
+                    }))?;
+                    let ask = db.create_ask_with(&new.question, &new.options, new.brief.as_ref(), issue.as_deref(), Some(&cwd()?), &me)?;
                     // As from MCP: its issue waits in Needs You for the answer (NIT-277).
                     db.wait_on_ask(&ask, &me)?;
                     ask

@@ -311,6 +311,9 @@ pub struct Ask {
     /// (`Db::ask`), not with lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reconciliation: Option<crate::reconcile::Reconciliation>,
+    /// What makes it a short decision (NIT-803); None for a question asked in words only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief: Option<crate::ask_brief::AskBrief>,
 }
 
 impl Ask {
@@ -2179,6 +2182,19 @@ impl Db {
         cwd: Option<&str>,
         actor: &Actor,
     ) -> Result<Ask> {
+        self.create_ask_with(question, options, None, issue_key, cwd, actor)
+    }
+
+    /// `create_ask`, with what makes it a short decision (NIT-803).
+    pub fn create_ask_with(
+        &self,
+        question: &str,
+        options: &[String],
+        brief: Option<&crate::ask_brief::AskBrief>,
+        issue_key: Option<&str>,
+        cwd: Option<&str>,
+        actor: &Actor,
+    ) -> Result<Ask> {
         if question.trim().is_empty() {
             bail!("an ask needs a question");
         }
@@ -2188,8 +2204,8 @@ impl Db {
         };
         let ts = now();
         self.conn.execute(
-            "INSERT INTO ask (issue_key, asked_by, cwd, question, options, asked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![issue_key, actor.id(), cwd, question.trim(), serde_json::to_string(options)?, ts],
+            "INSERT INTO ask (issue_key, asked_by, cwd, question, options, asked_at, brief) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![issue_key, actor.id(), cwd, question.trim(), serde_json::to_string(options)?, ts, brief.map(serde_json::to_string).transpose()?],
         )?;
         let id = self.conn.last_insert_rowid();
         if let Some(k) = &issue_key {
@@ -2432,7 +2448,7 @@ fn latest_needs_you_entry(conn: &rusqlite::Connection, key: &str) -> Result<Opti
 /// closing an issue closed its asks (NIT-181) reads as closed with it, as one closed since does.
 const ASK_COLUMNS: &str = "a.id, a.issue_key, a.asked_by, a.question, a.options, a.answer, a.asked_at, a.answered_at,
     COALESCE(a.closed, CASE WHEN a.answer IS NULL AND i.state_type IN ('completed', 'canceled')
-                            THEN 'closed with ' || i.key || ' (' || i.state || ')' END), a.finding, a.delivered_at, a.delivered_to";
+                            THEN 'closed with ' || i.key || ' (' || i.state || ')' END), a.finding, a.delivered_at, a.delivered_to, a.brief";
 
 fn ask_from_row(r: &Row) -> rusqlite::Result<Ask> {
     Ok(Ask {
@@ -2449,6 +2465,7 @@ fn ask_from_row(r: &Row) -> rusqlite::Result<Ask> {
         delivered_at: r.get(10)?,
         delivered_to: r.get(11)?,
         reconciliation: None,
+        brief: r.get::<_, Option<String>>(12)?.and_then(|b| serde_json::from_str(&b).ok()),
     })
 }
 
@@ -3221,6 +3238,19 @@ mod tests {
         assert!(db.answer_ask(ask.id, "no", &Actor::Human).is_err());
         assert_eq!(db.ask(ask.id).unwrap().unwrap().answer.as_deref(), Some("yes"));
         assert!(db.open_asks().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A short decision reads back whole from the Inbox's list, and one asked in words has no brief (NIT-803).
+    #[test]
+    fn an_ask_keeps_its_brief() {
+        let (db, dir) = db();
+        let agent = Actor::Agent("claude:x".into());
+        let brief = crate::ask_brief::AskBrief { why_you: Some("It is public.".into()), recommended: vec!["yes".into()], reason: Some("It is ready.".into()), ..Default::default() };
+        db.create_ask_with("Ship it?", &["yes".into(), "no".into()], Some(&brief), None, None, &agent).unwrap();
+        db.create_ask("In words?", &[], None, None, &agent).unwrap();
+        let briefs: Vec<_> = db.open_asks().unwrap().into_iter().map(|a| a.brief).collect();
+        assert_eq!(briefs, [Some(brief), None]);
         std::fs::remove_dir_all(dir).ok();
     }
 

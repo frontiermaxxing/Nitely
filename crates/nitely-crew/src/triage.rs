@@ -228,8 +228,13 @@ fn settle(db: &mut Db, q: &Question, answer: &str, theirs: Option<&str>) -> Resu
             db.conn.execute("UPDATE triage SET state = 'answered', answer = ?2, answered_at = ?3 WHERE id = ?1", params![q.id, answer, now()])?;
         }
         Some(why) => {
-            let question = format!("{}\n\nTriage looked first ({why}): {answer}", q.question);
-            let ask = db.create_ask(&question, &[], q.issue.as_deref(), q.place.as_deref(), &actor)?;
+            // The question as it was asked; what triage found is its evidence (NIT-803).
+            let brief = nitely_core::ask_brief::AskBrief {
+                why_you: Some(why.trim().to_string()).filter(|w| !w.is_empty()),
+                evidence: Some(format!("Triage looked first: {answer}")),
+                ..Default::default()
+            };
+            let ask = db.create_ask_with(&q.question, &[], Some(&brief), q.issue.as_deref(), q.place.as_deref(), &actor)?;
             db.conn.execute(
                 "UPDATE triage SET state = 'escalated', answer = ?2, ask_id = ?3, answered_at = ?4 WHERE id = ?1",
                 params![q.id, answer, ask.id, now()],
@@ -553,7 +558,9 @@ mod tests {
         let asks = db.open_asks().unwrap();
         assert_eq!(asks.len(), 1);
         assert_eq!(Some(asks[0].id), done.ask_id);
-        assert!(asks[0].question.contains("Triage looked first (a product question): Nothing in the repo decides it."), "{}", asks[0].question);
+        assert_eq!(asks[0].question, "Which license should the SDK use?");
+        let brief = asks[0].brief.clone().unwrap();
+        assert_eq!((brief.why_you.as_deref(), brief.evidence.as_deref()), (Some("a product question"), Some("Triage looked first: Nothing in the repo decides it.")));
         assert!(done.outcome().contains("put it in their Inbox"), "{}", done.outcome());
 
         let rate = inbox_rate(&db, "APP", 0).unwrap();
