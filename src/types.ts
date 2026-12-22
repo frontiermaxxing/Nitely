@@ -376,6 +376,8 @@ export interface Project {
 /** An outcome a project works toward (crates/nitely-core/src/goals.rs). */
 export interface Goal {
   id: number;
+  /** The link that opens it in the app, from anywhere. */
+  url?: string;
   project: string;
   title: string;
   /** One paragraph: what is true once it is reached. */

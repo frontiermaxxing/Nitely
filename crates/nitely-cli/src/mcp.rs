@@ -622,7 +622,7 @@ fn tools() -> Value {
         },
         {
             "name": "goals",
-            "description": "A project's goals: the outcomes it works toward, with how many of each one's issues are done, open or dropped. Give id for one goal with all its issues. Active goals only unless include_closed.",
+            "description": "A project's goals: the outcomes it works toward, with how many of each one's issues are done, open or dropped. Give id for one goal with all its issues. Active goals only unless include_closed. Name a goal by its url, [goal 27](http://127.0.0.1:7423/g/27): it opens the goal in the app.",
             "inputSchema": { "type": "object", "properties": {
                 "id": { "type": "integer" },
                 "include_closed": { "type": "boolean" },
@@ -661,7 +661,7 @@ fn tools() -> Value {
         },
         {
             "name": "save_goal",
-            "description": "Create a goal (no id: title and outcome needed) or change one: title, outcome (one paragraph on what is true once it is reached), target_date (YYYY-MM-DD, empty clears it), state (active, done, dropped). The person orders goals and sets how many crew workers each may have, in the app. Put issues in it with goal on file_issue, file_issues or update_issue.",
+            "description": "Create a goal (no id: title and outcome needed) or change one: title, outcome (one paragraph on what is true once it is reached), target_date (YYYY-MM-DD, empty clears it), state (active, done, dropped). The person orders goals and sets how many crew workers each may have, in the app. Put issues in it with goal on file_issue, file_issues or update_issue. Returns its url: link the goal with it.",
             "inputSchema": { "type": "object", "properties": {
                 "id": { "type": "integer" },
                 "title": { "type": "string" },
@@ -1642,7 +1642,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             let goal = args.get("goal").and_then(Value::as_i64).ok_or_else(|| anyhow!("missing goal"))?;
             if args.get("on").and_then(Value::as_bool) == Some(false) {
                 db.disable_goal_branch(goal, &actor)?;
-                json!({ "goal": goal, "branch": null })
+                json!({ "goal": goal, "goal_url": nitely_core::links::goal_url(goal), "branch": null })
             } else {
                 let g = db.goal(goal)?.with_context(|| format!("no goal {goal}"))?;
                 let root = playbook::repo_for_issue(&config, Some(&g.project), &server.cwd)?;

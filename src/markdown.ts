@@ -23,6 +23,40 @@ export function issueKeyOf(href: string): string | null {
   return m ? m[1].toUpperCase() : null;
 }
 
+/**
+ * What a link to Nitely itself opens, as the token the app routes by (`Target::token` in
+ * crates/nitely-core/src/links.rs): `NIT-12`, `ask:69` or `goal:27`. Null for any other link.
+ */
+export function linkTargetOf(href: string): string | null {
+  const m =
+    /^nitely:\/\/(ask|goal)\/(\d{1,12})\/?$/.exec(href.trim()) ??
+    /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/([ag])\/(\d{1,12})\/?$/.exec(href.trim());
+  if (!m) return issueKeyOf(href);
+  const kind = m[1].startsWith("a") ? "ask" : "goal";
+  const id = Number(m[2]);
+  return kind === "goal" && id === 0 ? null : `${kind}:${id}`;
+}
+
+// A Nitely link written bare, or a goal or ask named by its number: "goal 27", "ask #69". Not part
+// of a longer word, path or number ("goal 2.5", "goal 90%"), nor a count ("ask 3 people").
+const REFERENCE =
+  /(?<![\w/:.-])(?:(nitely:\/\/(?:issue|ask|goal)\/[\w-]+|http:\/\/(?:127\.0\.0\.1|localhost):\d+\/[iag]\/[\w-]+)(?![\w/?#-])|(goal|ask) #?(\d{1,12})(?![\w%/-]|[.,:]\d|\s+(?:people|persons|users|customers|reviewers|agents|questions|things|times|more|percent|of \d+|seconds|minutes|hours|days|weeks|months)\b))/gi;
+
+/** Plain text with the Nitely references in it as links. */
+function references(s: string): Inline[] {
+  const out: Inline[] = [];
+  let at = 0;
+  for (const m of s.matchAll(REFERENCE)) {
+    const href = m[1] ?? `nitely://${m[2].toLowerCase()}/${m[3]}`;
+    if (!linkTargetOf(href)) continue;
+    if (m.index > at) out.push({ t: "text", s: s.slice(at, m.index) });
+    out.push({ t: "link", s: m[0], href });
+    at = m.index + m[0].length;
+  }
+  if (at < s.length) out.push({ t: "text", s: s.slice(at) });
+  return out;
+}
+
 export interface ListItem {
   depth: number;
   text: Inline[];
@@ -45,7 +79,7 @@ export function parseInline(s: string): Inline[] {
   const out: Inline[] = [];
   let at = 0;
   for (const m of s.matchAll(INLINE)) {
-    if (m.index > at) out.push({ t: "text", s: s.slice(at, m.index) });
+    if (m.index > at) out.push(...references(s.slice(at, m.index)));
     if (m[1] !== undefined) out.push({ t: "code", s: m[1] });
     else if (m[2] !== undefined) out.push({ t: "strong", s: m[2] });
     else if (m[3] !== undefined) out.push({ t: "em", s: m[3] });
@@ -53,7 +87,7 @@ export function parseInline(s: string): Inline[] {
     else out.push({ t: "link", s: m[5], href: m[6] });
     at = m.index + m[0].length;
   }
-  if (at < s.length) out.push({ t: "text", s: s.slice(at) });
+  if (at < s.length) out.push(...references(s.slice(at)));
   return out;
 }
 

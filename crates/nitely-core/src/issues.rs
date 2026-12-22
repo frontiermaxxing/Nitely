@@ -592,7 +592,7 @@ pub fn key_from_link(link: &str) -> Option<String> {
     crate::links::key_from_url(link)
 }
 
-/// What a `nitely://` or loopback link opens: an issue or an ask (NIT-546).
+/// What a `nitely://` or loopback link opens: an issue, an ask (NIT-546) or a goal (NIT-812).
 pub fn target_from_link(link: &str) -> Option<crate::links::Target> {
     crate::links::target_from_url(link)
 }

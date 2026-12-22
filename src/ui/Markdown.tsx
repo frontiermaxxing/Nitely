@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from "react";
-import { type Inline, issueKeyOf, parseMarkdown } from "../markdown";
+import { type Inline, linkTargetOf, parseMarkdown } from "../markdown";
 import { openExternal } from "../util";
 import "./markdown.css";
 
@@ -16,10 +16,11 @@ export function Markdown(props: { src: string; onOpenIssue?: (key: string) => vo
         case "em":
           return <em key={i}>{p.s}</em>;
         case "link": {
-          const issue = issueKeyOf(p.href);
-          if (issue && props.onOpenIssue)
+          // An issue's key, `ask:69` or `goal:27`: the app opens each from the same handler.
+          const target = linkTargetOf(p.href);
+          if (target && props.onOpenIssue)
             return (
-              <button key={i} className="link" onClick={() => props.onOpenIssue!(issue)}>
+              <button key={i} className="link" onClick={() => props.onOpenIssue!(target)}>
                 {p.s}
               </button>
             );

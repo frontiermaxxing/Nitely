@@ -13,6 +13,8 @@ pub struct ProjectFocus {
     pub project: String,
     pub goal: Option<i64>,
     pub goal_title: Option<String>,
+    /// The link that opens the goal in the app.
+    pub goal_url: Option<String>,
     pub allow_urgent: bool,
     /// False when focus is cleared or its goal is no longer active. An inactive goal still
     /// restricts allocation until the person chooses another goal or clears focus.
@@ -26,7 +28,10 @@ fn read(conn: &Connection, project: &str) -> Result<ProjectFocus> {
          LEFT JOIN goal g ON g.id = f.goal AND g.project = p.key
          WHERE p.key = ?1 COLLATE NOCASE",
         [project],
-        |r| Ok(ProjectFocus { project: r.get(0)?, goal: r.get(1)?, goal_title: r.get(2)?, allow_urgent: r.get(3)?, active: r.get(4)? }),
+        |r| {
+            let goal: Option<i64> = r.get(1)?;
+            Ok(ProjectFocus { project: r.get(0)?, goal, goal_title: r.get(2)?, goal_url: goal.map(crate::links::goal_url), allow_urgent: r.get(3)?, active: r.get(4)? })
+        },
     ).optional()?.with_context(|| format!("no project {project}"))
 }
 

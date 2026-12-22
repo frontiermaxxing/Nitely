@@ -13,6 +13,8 @@ pub const GOAL_STATES: &[&str] = &["active", "done", "dropped"];
 #[derive(Debug, Clone, Serialize)]
 pub struct Goal {
     pub id: i64,
+    /// The link to name it by, which opens it in the app (`links::goal_url`).
+    pub url: String,
     pub project: String,
     pub title: String,
     /// One paragraph: what is true once the goal is reached.
@@ -93,8 +95,10 @@ const ORDER: &str = "g.state != 'active', g.rank IS NULL, g.rank, g.target_date 
 
 fn goal_from_row(r: &rusqlite::Row) -> rusqlite::Result<Goal> {
     let (total, done, dropped): (i64, i64, i64) = (r.get(9)?, r.get(10)?, r.get(11)?);
+    let id = r.get(0)?;
     Ok(Goal {
-        id: r.get(0)?,
+        id,
+        url: crate::links::goal_url(id),
         project: r.get(1)?,
         title: r.get(2)?,
         outcome: r.get(3)?,
@@ -500,6 +504,22 @@ mod tests {
         let left = db.goal(g.id).unwrap().unwrap();
         assert_eq!((left.progress.total, left.state.as_str()), (1, "done"));
         assert!(db.active_goals(Some("nit")).unwrap().is_empty());
+    }
+
+    /// NIT-812: a goal's link is the same whatever its project or state, and every result carries it.
+    #[test]
+    fn a_goal_carries_the_link_that_opens_it() {
+        let mut db = db();
+        let change = GoalChange { title: Some("Ship".into()), outcome: Some("It ships.".into()), ..Default::default() };
+        let g = db.save_goal("OPS", None, &change, &Actor::Human).unwrap();
+        assert_eq!(g.url, crate::links::goal_url(g.id));
+        assert_eq!(crate::links::target_from_url(&g.url), Some(crate::links::Target::Goal(g.id)));
+        assert_eq!(db.project_focus("OPS").unwrap().goal_url, None, "no focus, no link");
+        db.set_project_focus("OPS", Some(g.id), true, &Actor::Human).unwrap();
+        assert_eq!(db.project_focus("OPS").unwrap().goal_url.as_deref(), Some(g.url.as_str()));
+        let closed = db.save_goal("", Some(g.id), &GoalChange { state: Some("dropped".into()), ..Default::default() }, &Actor::Human).unwrap();
+        assert_eq!((closed.url.as_str(), db.goal(g.id).unwrap().unwrap().project.as_str()), (g.url.as_str(), "OPS"), "a closed goal still opens in its project");
+        assert_eq!(serde_json::json!(db.goal_detail(g.id).unwrap())["goal"]["url"], g.url.as_str());
     }
 
     #[test]

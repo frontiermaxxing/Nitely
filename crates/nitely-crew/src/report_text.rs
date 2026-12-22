@@ -231,6 +231,7 @@ mod tests {
         let since = now - 11 * 3600;
         let goal = nitely_core::goals::Goal {
             id: 1,
+            url: nitely_core::links::goal_url(1),
             project: "APP".into(),
             title: "Invoices people can trust".into(),
             outcome: String::new(),

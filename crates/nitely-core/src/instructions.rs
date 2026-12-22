@@ -40,7 +40,8 @@ up other work or stop. `submit` with wait: true blocks until the result instead.
 8. Link every issue you name, in replies, commit messages, pull requests and notes: \
 [NIT-14](http://127.0.0.1:7423/i/NIT-14), the `url` the tools return. It opens the issue in the Nitely app, \
 from a chat, a pull request or a terminal alike. Link an ask the same way, with the `url` that `ask` and \
-`get_answer` return: [ask 69](http://127.0.0.1:7423/a/69) opens its question, its answer and its issue.
+`get_answer` return: [ask 69](http://127.0.0.1:7423/a/69) opens its question, its answer and its issue. Link a goal with the `url` \
+that `goals` and `save_goal` return: [goal 27](http://127.0.0.1:7423/g/27) opens it on its project's page.
 9. `updates` says what the person did in the app and what landed since you last looked; on Claude \
 Code it also comes with each prompt. Call it when you resume after a pause, before you tell the person \
 that something waits on them. For what got done since a day, ask the board, not git log: \
@@ -66,7 +67,7 @@ This project is in Tracking mode: Nitely coordinates the work and checks none of
 4. When only the human can decide, `ask` with the issue's key, and keep working on what does not depend on the answer. A question about the board or the work (who holds a file, whether an issue is done) goes to `triage`, not the human. Never set Approved: only the human approves.
 5. Commit, then `submit` with `solution_title` and `solution_summary` saying what you did. Nitely lands it in the same call: it rebases onto the integration branch, pushes, closes the issue as Done and cleans up the worktree. A rebase conflict comes back to you: resolve it in the worktree, commit and submit again. A change to a path the person approves waits for them in their inbox, and lands once they approve it; you do not call land.
 6. Before you stop, `note` with handoff: true: what is done, what is left, what you were unsure about.
-7. Link every issue you name, in replies, commit messages and notes, with the `url` the tools return, for example [NIT-14](http://127.0.0.1:7423/i/NIT-14). Link an ask the same way.
+7. Link every issue you name, in replies, commit messages and notes, with the `url` the tools return, for example [NIT-14](http://127.0.0.1:7423/i/NIT-14). Link an ask the same way, and a goal with the `url` that `goals` and `save_goal` return: [goal 27](http://127.0.0.1:7423/g/27).
 8. `updates` says what the person did in the app and what landed since you last looked. Call it when you resume after a pause, before you tell the person that something waits on them. For what got done since a day, `list_issues` with `closed_since` lists the issues closed then.
 
 Priority when you file: 1 data loss or a leak; 2 something wrong that people rely on, or a blocker; 3 matters but can wait; 4 cleanup and nice-to-haves. State: Todo when an agent can do it now; Backlog for ideas and work waiting on another issue (or Todo with blocked_by naming it); owner human for work only the human can do; decisions go through `ask`.";

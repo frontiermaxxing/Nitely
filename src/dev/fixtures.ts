@@ -2164,6 +2164,7 @@ function goalRecord(g: (typeof GOALS)[number]): Goal {
   const dropped = issues.filter((i) => i.state_type === "canceled").length;
   return {
     id: g.id,
+    url: `http://127.0.0.1:7423/g/${g.id}`,
     project: g.project,
     title: g.title,
     outcome: g.outcome,
@@ -2398,6 +2399,10 @@ export async function fixtureInvoke<T>(cmd: string, args: Record<string, unknown
         return startGoal(args);
       case "goals":
         return goals(args);
+      case "goal_by_id": {
+        const g = GOALS.find((x) => x.id === Number(args.id));
+        return g ? goalRecord(g) : null;
+      }
       case "goal_state": {
         const g = GOALS.find((x) => x.id === Number(args.id));
         if (g) g.state = String(args.state) as Goal["state"];
