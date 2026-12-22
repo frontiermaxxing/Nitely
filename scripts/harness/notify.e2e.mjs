@@ -105,6 +105,10 @@ test("a decision is told once, a batch as one, the count follows, and nothing in
     assert.equal(closed.title, "A question for you");
     assert.equal(closed.body, "APP-1 asks: Asked while the app was closed?");
     const other = Number(closed.decision.slice("ask-".length));
+    // A machine without agent tools can be in first-run setup on restart.
+    // Exercise that path even on runners with an agent installed.
+    await app.page.open("#setup");
+    await app.page.waitFor('return !!document.querySelector(".shell-setup")', { what: "setup ready after restart" });
     await openAsk(other);
     await app.page.click({ css: ".ask-panel .dd-words textarea" });
     await app.page.type("Keep this version");
@@ -113,6 +117,7 @@ test("a decision is told once, a batch as one, the count follows, and nothing in
     assert.equal((await app.page.invoke("ask_detail", { id: other })).answer, "Keep this version");
     assert.equal((await app.page.invoke("ask_detail", { id })).answer, "Yes");
   } catch (e) {
+    console.error(await app.page.eval('return {route: location.hash, open: document.querySelector(".ask-panel")?.getAttribute("aria-label"), error: document.querySelector(".ask-panel .error")?.textContent}').catch(() => null));
     console.error(app.log());
     console.error(JSON.stringify(notifications(home)));
     throw e;

@@ -152,7 +152,9 @@ button.journey-toggle:focus-visible { outline: 2px solid var(--focus); outline-o
 }
 
 /* An ask opened from its link (NIT-546). */
+.panel.ask-panel { width: min(760px, 100vw); grid-template-columns: minmax(0, 1fr); }
 .ask-body {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   gap: 12px;
   padding: 4px 0 16px;

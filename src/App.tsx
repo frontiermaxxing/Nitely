@@ -138,9 +138,11 @@ export function App() {
   }, [setView]);
   const openGoal = goalIdOf(openIssue);
   useEffect(() => {
-    if (openIssue) setLinkError(null);
+    if (openIssue) {
+      linkOpened.current = true;
+      setLinkError(null);
+    }
     if (openGoal === null) return;
-    linkOpened.current = true;
     let live = true;
     const failed = (why: string) => {
       if (!live) return;
@@ -336,12 +338,33 @@ export function App() {
     if (setupClosed() || view.kind === "setup") return;
     invoke<Tool[]>("tools_check").then(
       (tools) => {
-        // A goal's link that started the app keeps its view; setup opens on the next launch.
+        // A link that started the app keeps its view; setup opens on the next launch.
         if (!linkOpened.current && opensOnLaunch(tools, projects.length, setupClosed())) setView({ kind: "setup" });
       },
       () => {},
     );
   }, [board, projects.length, view.kind, setView]);
+
+  // Setup may already be open when a link arrives, or finish checking tools
+  // while we open it. Keep the same panel available over either screen.
+  const linkedPanel = (
+    <>
+      {openIssue && askIdOf(openIssue) != null && (
+        <AskPanel key={openIssue} onChanged={changed} id={askIdOf(openIssue)!} now={now} version={version} onClose={() => setOpenIssue(null)} onOpenIssue={setOpenIssue} />
+      )}
+      {openIssue && askIdOf(openIssue) == null && openGoal === null && (
+        <IssuePanel
+          issueKey={openIssue}
+          now={now}
+          version={version}
+          onClose={() => setOpenIssue(null)}
+          onChanged={changed}
+          onOpenIssue={setOpenIssue}
+          onOpenGoal={showGoal}
+        />
+      )}
+    </>
+  );
 
   if (view.kind === "setup") {
     return (
@@ -360,6 +383,7 @@ export function App() {
             setView(view.reopened ? { kind: "settings", section: "setup" } : finished && projects[0] ? { kind: "project", key: projects[0].key } : { kind: "pulse" })
           }
         />
+        {linkedPanel}
       </div>
     );
   }
@@ -561,20 +585,7 @@ export function App() {
 
       {palette && <Palette projects={projects} onGo={setView} onOpenIssue={setOpenIssue} onChanged={changed} onClose={() => setPalette(false)} />}
       {keys && <KeysSheet onClose={closeKeys} />}
-      {openIssue && askIdOf(openIssue) != null && (
-        <AskPanel key={openIssue} onChanged={changed} id={askIdOf(openIssue)!} now={now} version={version} onClose={() => setOpenIssue(null)} onOpenIssue={setOpenIssue} />
-      )}
-      {openIssue && askIdOf(openIssue) == null && openGoal === null && (
-        <IssuePanel
-          issueKey={openIssue}
-          now={now}
-          version={version}
-          onClose={() => setOpenIssue(null)}
-          onChanged={changed}
-          onOpenIssue={setOpenIssue}
-          onOpenGoal={showGoal}
-        />
-      )}
+      {linkedPanel}
     </div>
   );
 }
