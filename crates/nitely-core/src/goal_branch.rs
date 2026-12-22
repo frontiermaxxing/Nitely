@@ -1794,7 +1794,7 @@ commands = { fake = ["{sh}", "-c", "cat > /dev/null; case \"$(git diff --name-on
         f.db.enable_goal_branch(f.goal, &f.repo, None, None, &f.actor).unwrap();
         let pb = Playbook::load(&f.repo).unwrap();
         let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
-        prepare(&f.db, &f.repo, &pb, &gb, &f.actor).unwrap();
+        prepare(&f.db, &f.repo, &pb, &gb, false, &f.actor).unwrap();
         // The goal changes a line of shared.txt and adds other.txt.
         let from = f.head("goal-1").trim().to_string();
         let wt = work_tree(&f.repo, &pb, f.goal, &from).unwrap();
@@ -1815,13 +1815,13 @@ commands = { fake = ["{sh}", "-c", "cat > /dev/null; case \"$(git diff --name-on
             f.head("main").trim().to_string()
         };
         let red = |f: &mut Fixture| {
-            flow_main_in(&mut f.db, &f.repo, &f.actor);
+            flow_main_in(&mut f.db, &f.repo, false, &f.actor);
             let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
             assert_eq!(gb.state, "red");
             gb.red_issue.unwrap()
         };
         let green = |f: &mut Fixture| {
-            let said = flow_main_in(&mut f.db, &f.repo, &f.actor);
+            let said = flow_main_in(&mut f.db, &f.repo, false, &f.actor);
             let gb = f.db.goal_branch(f.goal).unwrap().unwrap();
             assert_eq!((gb.state.as_str(), gb.red_issue), ("green", None), "{said:?}");
         };
