@@ -253,8 +253,9 @@ reasoning, a line for your own words, and one button that says what it sends ("A
   its explanation follows, and its full text is folded under it. One that asks for leave to act ("May
   I…") keeps all its sentences in view. An option is marked recommended only when the question's words
   name exactly that one; otherwise the agent's sentence shows as it wrote it.
-- The same words asked again on the same issue are one decision, and the answer goes to each. Any
-  difference keeps them apart, and permissions are never folded together.
+- Each question has its own number and link. Opening that link lets you answer there, including
+  when the Inbox is closed. An answer applies only to that number, even if another agent asked
+  the same question on the same issue. A prior answer stays visible on the link.
 - **Later** (any decision) puts it at the end of the list for a day, on this device. It still waits
   and still counts, and nothing is sent. **Not mine to decide** writes an answer that hands the
   question back and says it approves nothing; you send it or change it first.

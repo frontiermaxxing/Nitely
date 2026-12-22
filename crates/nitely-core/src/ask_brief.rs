@@ -7,8 +7,6 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The longest question, in characters: one the person takes in at a glance.
-pub const QUESTION_CHARS: usize = 300;
 const LINE_CHARS: usize = 300;
 const OPTION_CHARS: usize = 160;
 const EVIDENCE_CHARS: usize = 8000;
@@ -68,9 +66,6 @@ impl NewAsk {
     /// `effect` and `recommended`), `kind`, `stake`, `why_you`, `reason`, `multiple`, `evidence`.
     pub fn read(args: &Value) -> Result<NewAsk> {
         let question = text(args, "question")?.context("an ask needs a question")?;
-        if question.contains('\n') || question.chars().count() > QUESTION_CHARS {
-            bail!("the question is what the person reads first: put it in one line of up to {QUESTION_CHARS} characters, and the background in `evidence`, which the Inbox folds");
-        }
         let (mut options, mut effects, mut recommended) = (Vec::<String>::new(), Vec::new(), Vec::new());
         let listed = match args.get("options") {
             None | Some(Value::Null) => &[][..],
@@ -210,9 +205,11 @@ mod tests {
     }
 
     #[test]
-    fn a_long_question_is_sent_back_to_be_split_into_question_and_evidence() {
-        assert!(refused(json!({ "question": "Ship it?\nHere is the history." })).contains("evidence"));
-        assert!(refused(json!({ "question": "x".repeat(QUESTION_CHARS + 1) })).contains("evidence"));
+    fn legacy_clients_can_still_send_a_long_question_without_losing_its_context() {
+        let question = format!("Ship it?\n{}", "Full constraints. ".repeat(40));
+        let ask = NewAsk::read(&json!({ "question": question })).unwrap();
+        assert_eq!(ask.question, question.trim());
+        assert!(ask.brief.is_none());
     }
 
     #[test]
