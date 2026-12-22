@@ -346,7 +346,7 @@ pub(crate) fn log_after_steps(db: &Db, actor: &Actor, key: &str, after: &[playbo
 /// evidence, and the issues it unblocked.
 pub(crate) fn record_landed(db: &mut Db, root: &Path, issue: &IssueRecord, report: &mut Landed, actor: &Actor) -> Result<()> {
     if report.goal_branch.is_some() {
-        return record_item_landed(db, issue, report, actor);
+        return record_item_landed(db, root, issue, report, actor);
     }
     match crate::goal_branch::checkpoint_landed(db, root, &issue.key, actor) {
         Ok(said) => report.goals.extend(said),
@@ -402,13 +402,13 @@ pub(crate) fn record_landed(db: &mut Db, root: &Path, issue: &IssueRecord, repor
 /// branch's record of what it added (which may open the goal's checkpoint), the landed event and
 /// Done. Main's backstop, audits and periodic review wait for the checkpoint, which is what lands
 /// on main.
-fn record_item_landed(db: &mut Db, issue: &IssueRecord, report: &mut Landed, actor: &Actor) -> Result<()> {
+fn record_item_landed(db: &mut Db, root: &Path, issue: &IssueRecord, report: &mut Landed, actor: &Actor) -> Result<()> {
     let branch = report.goal_branch.clone().unwrap_or_default();
     if let Some(plan) = report.gate.as_ref().and_then(|g| g.plan.as_ref()) {
         crate::verification::record(db, issue, plan, actor)?;
     }
     if let (Some(gb), Some(from), Some(to)) = (db.goal_branch_of_issue(&issue.key)?, report.landed_from.clone(), report.landed_to.clone()) {
-        match crate::goal_branch::item_landed(db, &gb, &issue.key, &from, &to, actor) {
+        match crate::goal_branch::item_landed(db, root, &gb, &issue.key, &from, &to, actor) {
             Ok(said) => report.goals.extend(said),
             Err(e) => report.warnings.push(format!("the goal branch's record of this item needs recovery: {e:#}")),
         }
