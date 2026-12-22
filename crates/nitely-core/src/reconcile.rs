@@ -112,7 +112,15 @@ fn persons_alone(ask: &Ask, titles: &[String]) -> Option<String> {
     if ask.asked_by.starts_with("crew:") {
         return Some("the crew asked it and goes on only with the person's own answer".into());
     }
-    let texts: Vec<&str> = std::iter::once(&ask.question).chain(&ask.options).chain(titles).map(String::as_str).collect();
+    let mut texts: Vec<&str> = std::iter::once(&ask.question).chain(&ask.options).chain(titles).map(String::as_str).collect();
+    if let Some(brief) = &ask.brief {
+        use crate::ask_brief::AskKind;
+        if matches!(brief.kind, Some(AskKind::Permission | AskKind::Task)) {
+            return Some("this request explicitly requires the person's permission or action".into());
+        }
+        // The consequence can be in an option's effect instead of its short label.
+        texts.extend(brief.stake.iter().chain(&brief.effects).map(String::as_str));
+    }
     needs_person(&texts).map(|area| format!("it reads as a question of {area}"))
 }
 
@@ -296,7 +304,7 @@ impl Db {
             }
         }
         if let Some(why) = persons_alone(&ask, &self.titles(&issue.key)?) {
-            bail!("ask {} is the person's to answer in their Inbox: {why}. A chat reply reported by an agent never gives that authority", ask.id);
+            bail!("ask {} is the person's to answer directly: {why}. A chat reply reported by an agent never gives that authority", ask.id);
         }
         // What is recorded must not claim more than the question asked.
         if let Some(area) = needs_person(&[&r.decision, &r.scope, r.original_wording.as_deref().unwrap_or("")]) {
@@ -434,6 +442,26 @@ mod tests {
         for text in ["Which color for the chart?", "A designer or an author page first?", "Is the payload column a landing spot?", "How significant is accessibility here?"] {
             assert_eq!(needs_person(&[text]), None, "{text}");
         }
+    }
+
+    #[test]
+    fn the_brief_can_reserve_an_ordinary_sounding_question_for_the_person() {
+        use crate::ask_brief::{AskBrief, AskKind};
+        let (mut db, dir, key) = board("brief-authority", "Chart for the report");
+        let asker = Actor::Agent("claude:a".into());
+        for kind in [AskKind::Permission, AskKind::Task, AskKind::Choice] {
+            let mut brief = AskBrief { kind: Some(kind), why_you: Some("Your call".into()), stake: Some("The chart".into()), ..Default::default() };
+            if kind == AskKind::Choice {
+                brief.effects = vec!["Publish the chart".into(), "Keep it here".into()];
+            }
+            let ask = db.create_ask_with("Which version?", &["Blue".into(), "Green".into()], Some(&brief), Some(&key), None, &asker).unwrap();
+            db.wait_on_ask(&ask, &asker).unwrap();
+            refused(db.reconcile_ask(&decided(ask.id, &key, "Blue"), &agent()), "person's to answer");
+            assert!(db.ask(ask.id).unwrap().unwrap().closed.is_none());
+            db.answer_ask(ask.id, "Green", &Actor::Human).unwrap();
+        }
+        drop(db);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
