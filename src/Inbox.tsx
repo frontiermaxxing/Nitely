@@ -965,7 +965,6 @@ function FindingsCard(props: {
       <div className="dd-context">
         <span className="dd-kind">Review findings</span>
         {issue && <span className="mono muted">{issue.key}</span>}
-        {d.ask && <button className="link mono" onClick={() => props.onOpenIssue("ask:" + d.ask!.id)}>Ask {d.ask.id}</button>}
         <span className="dd-meta" title={`The oldest has waited since ${new Date(g.since * 1000).toLocaleString()}`}>
           oldest asked {ago(now, g.since)}
         </span>
@@ -988,6 +987,7 @@ function FindingsCard(props: {
               <p className="dd-finding">
                 <span className="dd-finding-p mono">P{f.priority}</span> {f.text}
               </p>
+              <button className="link mono" onClick={() => props.onOpenIssue("ask:" + m.ask!.id)}>Ask {m.ask!.id}</button>
               <p className="dd-reasoning">{m.ask!.question}</p>
               {done ? (
                 <p className={`dd-outcome${done.done ? " done" : ""}`} role="status">
