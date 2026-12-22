@@ -10,6 +10,7 @@ mod performance;
 mod preview;
 mod release_verification;
 mod test_sweep;
+mod threads;
 mod serve;
 mod ui;
 
@@ -59,6 +60,8 @@ enum Cmd {
     TestSweep { #[command(subcommand)] command: test_sweep::Command },
     /// Local machine performance recording and retained history.
     Performance { #[command(subcommand)] command: performance::Command },
+    /// Issues linked to their T3 Code threads, and what those threads are told (docs/host-threads.md).
+    Threads { #[command(subcommand)] command: threads::Command },
     /// Record an agent hook event. Reads the hook's JSON on stdin and always exits 0,
     /// so a Nitely problem never blocks the agent.
     Hook {
@@ -1084,6 +1087,12 @@ fn run_hook(vendor: &str, payload: Option<&str>) -> Result<()> {
         if let Some(text) = nitely_core::instructions::for_dir(&Config::load()?, &event.cwd) {
             println!("{text}");
         }
+        // And what its T3 thread is owed since it was last connected (NIT-804).
+        if let Some(place) = nitely_core::host_threads::agent_here(vendor) {
+            if let Ok(Some(text)) = Db::open_default().and_then(|db| db.thread_catch_up(&place, &event.session_id)) {
+                println!("{text}");
+            }
+        }
     }
     Db::open_default()?.record(&event)
 }
@@ -1178,6 +1187,7 @@ fn run(cmd: Cmd) -> Result<()> {
             Ok(())
         }
         Cmd::Performance { command } => performance::run(command),
+        Cmd::Threads { command } => threads::run(command),
         Cmd::Preview { command } => preview::run(command),
         Cmd::TestSweep { command } => test_sweep::run(command),
         Cmd::Executor { command } => executor::run(command),

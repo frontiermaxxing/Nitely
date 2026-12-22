@@ -1139,6 +1139,16 @@ pub fn run() {
                 if let Err(e)=result { eprintln!("verification backstop: {e:#}"); }
                 std::thread::sleep(std::time::Duration::from_secs(60));
             });
+            // Linked agent threads (docs/host-threads.md): off until the person turns it on, and never
+            // under the harness (host_threads::T3::find).
+            std::thread::spawn(|| loop {
+                match Config::load_read_only().and_then(|config| nitely_core::host_threads::tick_app(&config)) {
+                    Ok(Some(round)) => round.errors.iter().for_each(|e| eprintln!("threads: {e}")),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("threads: {e:#}"),
+                }
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            });
             // Review work has its own durable cursor and queue; a long Full-suite run must
             // not prevent an opted-in project's periodic review from becoming due.
             std::thread::spawn(|| loop {

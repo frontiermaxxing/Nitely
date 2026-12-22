@@ -44,6 +44,10 @@ pub struct Config {
     /// for memory (memory_trim.rs, NIT-657). None: only while the person is away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_trim: Option<crate::memory_trim::Mode>,
+    /// Whether the app looks at the agent host threads linked to issues, and may message them
+    /// (host_threads.rs, NIT-804). None: neither; a thread hears its news when it next runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_delivery: Option<crate::host_threads::Mode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

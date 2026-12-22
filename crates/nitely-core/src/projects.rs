@@ -24,6 +24,8 @@ const KEY_COLUMNS: &[(&str, &str)] = &[
     ("approval", "issue_key"),
     ("accepted_finding", "issue_key"),
     ("ask", "issue_key"),
+    ("host_thread", "issue_key"),
+    ("host_delivery", "issue_key"),
     ("crew_worker", "issue_key"),
     ("playbook_proposal", "issue_key"),
     ("goal_plan", "issue_key"),

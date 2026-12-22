@@ -36,3 +36,95 @@ fn a_prompt_hears_its_own_send_back_and_the_reviewer_settings_once() {
     drop(db);
     std::fs::remove_dir_all(base).ok();
 }
+
+/// A T3 Code of the test's own: its `t3` command shows one idle thread and records what it is sent.
+fn fake_t3(home: &std::path::Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(home.join("userdata")).unwrap();
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    std::fs::write(home.join("userdata").join("environment-id"), "env-1\n").unwrap();
+    std::fs::write(
+        home.join("bin").join("t3.js"),
+        r#"const fs = require('fs'), log = __dirname + '/sent.jsonl', a = process.argv.slice(2);
+if (a[1] === 'show') console.log(JSON.stringify({ thread: { threadId: a[a.length - 1], status: 'completed', latestRunId: 'run:1', activeRunId: null, pendingRequestCount: 0 }, messages: [] }));
+else { fs.appendFileSync(log, JSON.stringify({ args: a, text: fs.readFileSync(0, 'utf8') }) + '\n'); console.log(JSON.stringify({ runId: 'run:2', delivery: 'sent' })); }
+"#,
+    )
+    .unwrap();
+    let cli = home.join("bin").join(if cfg!(windows) { "t3.cmd" } else { "t3" });
+    std::fs::write(&cli, if cfg!(windows) { "@node \"%~dp0t3.js\" %*\r\n" } else { "#!/bin/sh\nexec node \"$(dirname \"$0\")/t3.js\" \"$@\"\n" }).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    cli
+}
+
+/// NIT-805, NIT-804: an ask from a T3 thread links the two; its answer reaches the idle thread
+/// once, through the real `t3` transport; and the thread's next session reads it as its own.
+#[test]
+fn a_t3_thread_hears_its_answer_once_and_its_next_session_picks_it_up() {
+    let base = nitely_core::paths::unique_temp("nitely-t3", "");
+    std::fs::create_dir_all(&base).unwrap();
+    let cli = fake_t3(&base.join("t3"));
+    std::fs::write(base.join("config.json"), r#"{ "repos": [], "thread_delivery": "send" }"#).unwrap();
+    let mut db = nitely_core::Db::open(&base.join("nitely.db")).unwrap();
+    db.create_project("APP", "App").unwrap();
+    let key = db
+        .create_issue(&NewIssue { project: "APP".into(), title: "Footer link".into(), kind: "feature".into(), body: "b".into(), evidence: "e".into(), source: "claude".into(), allow_similar: true, ..Default::default() }, &Actor::Human)
+        .unwrap()
+        .key;
+    // An id as T3 makes them for delegated work, with the `%` a batch file would expand.
+    let thread = "thread:delegated:command%3Aone%3Atwo";
+    let nitely = |args: &[&str], session: &str, input: serde_json::Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_nitely"))
+            .args(args)
+            .current_dir(&base)
+            .env("NITELY_HOME", &base)
+            .env_remove("NITELY_CREW")
+            .env_remove("NITELY_HARNESS")
+            .env("T3CODE_HOME", base.join("t3"))
+            .env("T3CODE_CLI_PATH", &cli)
+            .env("T3CODE_THREAD_ID", thread)
+            .env("CLAUDE_CODE_ENTRYPOINT", "t3-code")
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(format!("{input}\n").as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "nitely {args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let connect = |s: &str| nitely(&["hook", "claude"], s, serde_json::json!({ "hook_event_name": "SessionStart", "session_id": s, "cwd": base.to_string_lossy() }));
+    let tool = |s: &str, name: &str, args: serde_json::Value| -> serde_json::Value {
+        let said: serde_json::Value = serde_json::from_str(&nitely(&["mcp-call"], s, serde_json::json!({ "vendor": "claude", "cwd": base.to_string_lossy(), "params": { "name": name, "arguments": args } }))).unwrap();
+        assert!(said.get("isError").is_none(), "{said}");
+        serde_json::from_str(said["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    connect("s1");
+    let ask = tool("s1", "ask", serde_json::json!({ "key": key, "question": "Blue or red?" }));
+    let id = ask["id"].as_i64().unwrap();
+    assert!(ask["next"].as_str().unwrap().contains(&nitely_core::links::ask_url(id)));
+    let links = tool("s1", "get_issue", serde_json::json!({ "key": key }))["threads"].clone();
+    assert_eq!((links[0]["thread"].as_str(), links[0]["issue_url"].as_str()), (Some(thread), Some(nitely_core::links::issue_url(&key).as_str())));
+
+    db.answer_ask(id, "blue", &Actor::Human).unwrap();
+    for _ in 0..2 {
+        nitely(&["threads", "tick"], "s1", serde_json::json!({}));
+    }
+    let sent = std::fs::read_to_string(base.join("t3").join("bin").join("sent.jsonl")).unwrap();
+    assert_eq!(sent.lines().count(), 1, "{sent}");
+    let sent: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["args"][3], thread);
+    assert!(sent["text"].as_str().unwrap().contains(&nitely_core::links::ask_url(id)));
+
+    assert!(connect("s2").contains(&format!("[Ask {id}]")), "a reconnect catches up");
+    assert_eq!(tool("s2", "get_answer", serde_json::json!({ "id": id }))["delivered_to"], "claude:s2");
+    let events = tool("s2", "thread_events", serde_json::json!({ "key": key, "all": true }));
+    let answer = events["events"].as_array().unwrap().iter().find(|e| e["kind"] == "answer").unwrap().clone();
+    assert_eq!((answer["state"].as_str(), answer["run_id"].as_str()), (Some("done"), Some("run:2")));
+    drop(db);
+    std::fs::remove_dir_all(base).ok();
+}

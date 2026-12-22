@@ -45,7 +45,7 @@ pub(crate) struct Remote {
 }
 
 /// Tools that work in a repo on this machine, so not for an agent elsewhere.
-const LOCAL_ONLY: &[&str] = &["start_task", "run_gate", "run", "submit", "submit_status", "land", "widen", "triage", "get_triage", "quick_start", "quick_land"];
+const LOCAL_ONLY: &[&str] = &["start_task", "run_gate", "run", "submit", "submit_status", "land", "widen", "triage", "get_triage", "quick_start", "quick_land", "link_thread", "thread_events"];
 
 impl Server {
     pub(crate) fn remote(name: &str, project: Option<String>) -> Server {
@@ -849,6 +849,28 @@ fn tools() -> Value {
             } }
         },
         {
+            "name": "link_thread",
+            "description": "Link an issue to the T3 Code thread that works on it, in Nitely only: nothing is made in a remote tracker. start_task, next_task, quick_start and ask already do it when Nitely can tell which thread calls; call this when get_issue shows no thread for yours, passing thread from T3CODE_THREAD_ID in your shell. Returns a Markdown link to put in your reply, the link back to the thread, and whether T3's own issue tracker takes a loopback link. If link_issue refuses the link, call this once with native_link \"rejected\" and do not try it again; never pass a bare key there.",
+            "inputSchema": { "type": "object", "required": ["key"], "properties": {
+                "key": { "type": "string", "description": "e.g. NIT-12" },
+                "thread": { "type": "string", "description": "The T3 thread's id; defaults to the thread this server runs in." },
+                "url": { "type": "string", "description": "The thread's own link, when you have it." },
+                "native_link": { "type": "string", "enum": ["accepted", "rejected"], "description": "What T3's link_issue answered for a loopback link." },
+                "unlink": { "type": "boolean", "description": "Remove the link instead." }
+            } }
+        },
+        {
+            "name": "thread_events",
+            "description": "What linked T3 threads were told or are owed: open decisions, answers, and work whose thread stopped. Each has its delivery state, when the agent picked it up and how the run it started ended, apart from the decision itself. dismiss, snooze (minutes) or retry one by id. A retry goes only to the thread of the agent that holds the issue, at most twice, and never to a canceled, archived or settled thread.",
+            "inputSchema": { "type": "object", "properties": {
+                "action": { "type": "string", "enum": ["list", "dismiss", "snooze", "retry"], "default": "list" },
+                "id": { "type": "integer" },
+                "minutes": { "type": "integer", "minimum": 1, "maximum": 43200 },
+                "key": { "type": "string", "description": "list: only this issue's." },
+                "all": { "type": "boolean", "description": "list: settled ones too." }
+            } }
+        },
+        {
             "name": "get_answer",
             "description": "The human's answer to an ask, or null while they have not answered.",
             "inputSchema": { "type": "object", "required": ["id"], "properties": {
@@ -1244,6 +1266,13 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
     if server.remote.is_some() && LOCAL_ONLY.contains(&name) {
         bail!("{name} runs on the machine that holds the repo, so it is not available over the local network; do the work in your own checkout");
     }
+    // The T3 thread this call comes from, and the sessions it had before a reconnect: what they
+    // asked and claimed is this agent's (NIT-805).
+    let place = if server.remote.is_some() { None } else { nitely_core::host_threads::agent_here(&server.vendor) };
+    let earlier = match &place {
+        Some(p) => db.thread_sessions(p)?.into_iter().filter(|s| s != actor.id()).collect(),
+        None => Vec::new(),
+    };
     let project = |db: &Db| match &server.remote {
         // Another machine has no repo here to name the project: the call or its token does.
         Some(r) => str_arg(args, "project")
@@ -1337,12 +1366,19 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             let take_over = args.get("take_over").and_then(Value::as_bool).unwrap_or(false);
             let took = match &actor {
                 // Its own claims also go by its vendor alone: what `nitely issue next --agent` claims as.
-                Actor::Agent(id) => db.claim_for_start(&issue.key, id, &[server.agent(), server.vendor.clone()], take_over)?,
+                Actor::Agent(id) => db.claim_for_start(&issue.key, id, &[vec![server.agent(), server.vendor.clone()], earlier.clone()].concat(), take_over)?,
                 Actor::Human => None,
             };
             let mut started = playbook::start_task(&db, &root, &issue, &server.vendor, &actor)?;
             started.warnings.extend(took);
-            json!(started)
+            let mut out = json!(started);
+            // Answers its asker never took, as next_task gives them (NIT-547).
+            let answers = db.answers_waiting_on(&issue.key)?;
+            if !answers.is_empty() {
+                db.mark_answers_delivered(&answers.iter().map(|a| a.id).collect::<Vec<_>>(), actor.id())?;
+                out["answers"] = json!(answers.iter().map(|a| a.outcome()).collect::<Vec<_>>());
+            }
+            out
         }
         "quick_start" => {
             let issue = match str_arg(args, "key") {
@@ -1539,7 +1575,8 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
                 },
                 "verification_health": issue.project.as_deref().map(|p|nitely_core::verification_backstop::project_health(&db,p)).transpose()?,
                 "verification_audits": issue.project.as_deref().map(|p|nitely_core::verification_audit::report(&db,p,10)).transpose()?,
-                "proposal": db.proposal_for_issue(&issue.key)?
+                "proposal": db.proposal_for_issue(&issue.key)?,
+                "threads": if server.remote.is_some() { None } else { Some(db.thread_links(Some(&issue.key), true)?) }
             })
         }
         "list_issues" => {
@@ -1881,6 +1918,11 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             // Its own link, which opens the question, the answer and the issue (NIT-546).
             let mut out = json!(ask);
             out["url"] = json!(nitely_core::links::ask_url(ask.id));
+            if let (Some(p), Some(key)) = (&place, &ask.issue_key) {
+                db.link_thread(key, p, actor.id(), None, false)?;
+                db.told_decision(ask.id)?;
+                out["next"] = json!(format!("Show the person this link in your reply, so they see the question in this thread: [Ask {}]({})", ask.id, nitely_core::links::ask_url(ask.id)));
+            }
             out
         }
         "request_acceptance" => {
@@ -1915,7 +1957,7 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             let id = args.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!("missing id"))?;
             let ask = db.ask(id)?.with_context(|| format!("no ask {id}"))?;
             // Read by its asker here, so it is not told again as a notice.
-            if ask.answer.is_some() && [actor.id(), server.agent().as_str()].contains(&ask.asked_by.as_str()) {
+            if ask.answer.is_some() && ([actor.id(), server.agent().as_str()].contains(&ask.asked_by.as_str()) || earlier.contains(&ask.asked_by)) {
                 db.mark_answers_delivered(&[ask.id], actor.id())?;
             }
             let ask = db.ask(id)?.with_context(|| format!("no ask {id}"))?;
@@ -1937,8 +1979,63 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
             let q = nitely_crew::triage::wait(&db, id, std::time::Duration::from_secs(seconds))?;
             triage_json(&db, &q, &actor)?
         }
+        "link_thread" => {
+            use nitely_core::host_threads::{Place, T3};
+            let issue = db.issue(req(args, "key")?)?.with_context(|| format!("no issue {}", req(args, "key").unwrap_or_default()))?;
+            let host = T3::find();
+            let place = match (str_arg(args, "thread"), &host, place.clone()) {
+                (Some(thread), Some(h), _) => Place { environment: nitely_core::host_threads::Host::environment(h).to_string(), thread: thread.to_string() },
+                (None, _, Some(p)) => p,
+                (Some(_), None, _) => bail!("T3 Code is not installed on this machine, so there is no thread to link. Use the issue's link: {}", issue.url),
+                (None, _, None) => bail!("Nitely cannot tell which T3 thread this is: pass thread, from T3CODE_THREAD_ID in your shell. Outside T3 Code, use the issue's link: {}", issue.url),
+            };
+            if args.get("unlink").and_then(Value::as_bool).unwrap_or(false) {
+                json!({ "unlinked": db.unlink_thread(&issue.key, &place)?, "key": issue.key })
+            } else {
+                let mut link = db.link_thread(&issue.key, &place, actor.id(), str_arg(args, "url"), true)?;
+                if let Some(said) = str_arg(args, "native_link") {
+                    db.set_native_link(link.id, match said { "accepted" => true, "rejected" => false, other => bail!("native_link is accepted or rejected, not {other}") })?;
+                    link.native_link = Some(said.into());
+                }
+                let next = match link.native_link.as_deref() {
+                    Some("rejected") => "T3's tracker does not take a loopback link: use the Markdown link in your reply, and do not call link_issue for it.",
+                    Some(_) => "T3's tracker takes this link: link_issue with the url also shows it as a badge.",
+                    None => "Use the Markdown link in your reply. link_issue may refuse the url; if it does, call link_thread once more with native_link \"rejected\".",
+                };
+                json!({ "markdown": format!("[{}]({})", link.issue_key, link.issue_url), "link": link, "messages": thread_mode(&config), "next": next })
+            }
+        }
+        "thread_events" => {
+            let id = || args.get("id").and_then(Value::as_i64).ok_or_else(|| anyhow!("missing id"));
+            match str_arg(args, "action").unwrap_or("list") {
+                "list" => json!({ "events": db.thread_deliveries(str_arg(args, "key"), args.get("all").and_then(Value::as_bool).unwrap_or(false))?, "messages": thread_mode(&config) }),
+                "dismiss" => {
+                    db.dismiss_delivery(id()?)?;
+                    json!({ "ok": true })
+                }
+                "snooze" => {
+                    db.snooze_delivery(id()?, args.get("minutes").and_then(Value::as_i64).context("missing minutes")?)?;
+                    json!({ "ok": true })
+                }
+                "retry" => {
+                    nitely_core::host_threads::retry(&config, &db, id()?)?;
+                    json!({ "ok": true, "next": "The next round (within a minute, while the app runs) tries it once, if its thread still allows it." })
+                }
+                other => bail!("thread_events has no action {other}"),
+            }
+        }
         other => bail!("unknown tool {other}"),
     };
+    // The issue just taken up is linked to the thread that took it (NIT-805). A link is an extra:
+    // it never fails the work.
+    if let (Some(p), true) = (&place, matches!(name, "start_task" | "next_task" | "quick_start")) {
+        let key = out.pointer("/issue/key").or_else(|| out.get("issue")).and_then(Value::as_str).or_else(|| str_arg(args, "key")).map(str::to_string);
+        if let Some(key) = key {
+            if let Err(e) = db.link_thread(&key, p, actor.id(), None, false) {
+                eprintln!("nitely: linking {key} to its thread: {e:#}");
+            }
+        }
+    }
     // Submits of this agent's that finished since its last call: one line each (NIT-212).
     if server.remote.is_none() && out.is_object() {
         let done = db.undelivered_submit_jobs(actor.id())?;
@@ -1967,7 +2064,8 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
     // asks are its own.
     if out.is_object() {
         let me = server.agent();
-        let answers = db.undelivered_answers(&[actor.id(), me.as_str()])?;
+        let askers: Vec<&str> = [actor.id(), me.as_str()].into_iter().chain(earlier.iter().map(String::as_str)).collect();
+        let answers = db.undelivered_answers(&askers)?;
         if !answers.is_empty() {
             db.mark_answers_delivered(&answers.iter().map(|a| a.id).collect::<Vec<_>>(), actor.id())?;
             let mut notices = out.get("notices").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1976,6 +2074,16 @@ fn run_tool_as(server: &Server, name: &str, args: &Value, params: &Value, detach
         }
     }
     Ok(out)
+}
+
+/// Whether the app messages linked threads here, in words.
+fn thread_mode(config: &Config) -> &'static str {
+    use nitely_core::host_threads::Mode;
+    match config.thread_delivery {
+        Some(Mode::Send) => "send: an idle thread is told when its question is answered",
+        Some(Mode::Observe) => "observe: threads are looked at, never written to",
+        None => "off: a thread hears its news when it next connects or calls Nitely",
+    }
 }
 
 /// A triage question as triage and get_triage return it. An answered one is told to its asker

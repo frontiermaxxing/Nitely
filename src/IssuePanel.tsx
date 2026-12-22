@@ -52,6 +52,9 @@ const KIND_LABEL: Record<string, string> = {
   shadow_batch: "shadow batch",
   land_queue: "land queue",
   awaits_approval: "waits for approval",
+  thread_linked: "thread linked",
+  thread_told: "thread told",
+  thread_handoff: "needs a look",
 };
 
 /** One event of the issue's timeline. */
